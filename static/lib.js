@@ -63,7 +63,7 @@ const DD = (() => {
     // Roadmap 12.3: who asked for each hand-over, and how it ended, each
     // naming one of the step's calls (records before 12.3 have none).
     if (!opt(v.handOvers, (hs) => objs(hs, (h) => HAND_BY.includes(h.by) && ruleFits(h) && str(h.reason) && Object.hasOwn(HAND_ENDED, h.ended) &&
-      Number.isInteger(h.call) && h.call >= 0 && h.call < v.calls.length))) return null;
+      Number.isInteger(h.call) && h.call >= 0 && h.call < v.calls.length && opt(h.note, (n) => str(n) && h.ended === "handed_back")))) return null;
     return v;
   }
   const HAND_BY = ["claude", "person", "rule"];

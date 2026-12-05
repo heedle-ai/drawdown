@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/heedle-ai/loom"
 	"github.com/heedle-ai/pirn"
 	"github.com/heedle-ai/reed"
 )
@@ -22,6 +24,7 @@ type fakeWheel struct {
 	clicks  [][2]int
 	scrolls [][4]int
 	pastes  []string
+	note    string
 	handed  bool
 	waiting bool
 	taking  *pirn.Taking
@@ -73,6 +76,22 @@ func (f *fakeWheel) Frame() reed.Frame {
 	return reed.Frame{URL: "https://forms.example.org/x", JPEG: []byte{0xff, 0xd8, 0xff}}
 }
 func (f *fakeWheel) HandBack() { f.handed, f.waiting = true, false }
+
+// HandBackWith takes a word as pirn's wheel does: through a check, here
+// loom's, as the worker's is.
+func (f *fakeWheel) HandBackWith(note string) error {
+	if !f.waiting {
+		return pirn.ErrNotWaiting
+	}
+	if note = strings.TrimSpace(note); note != "" {
+		if err := loom.CheckNote(note); err != nil {
+			return fmt.Errorf("%w: %v", pirn.ErrNote, err)
+		}
+	}
+	f.note = note
+	f.HandBack()
+	return nil
+}
 
 type fakeWheels map[string]*fakeWheel
 
@@ -445,5 +464,67 @@ func TestInv_ScrollAndPasteOnlyWhileDriving(t *testing.T) {
 	}
 	if strings.Contains(answers.String(), "hunter2") || strings.Contains(logs.String(), "hunter2") {
 		t.Errorf("what was pasted came back:\n%s\n%s", answers.String(), logs.String())
+	}
+}
+
+// TestInv_AWordForClaudeIsCheckedOrRefused: a hand back may carry one
+// line for Claude, only from a request on this machine and only while
+// the step waits. One that may not go (it looks like a secret, has two
+// lines, is too long) is refused with 422, not repeated in the answer or
+// a log, and the step is not handed back; one that goes hands back with
+// it; a hand back with no body, or no word, is a plain hand back.
+// (Roadmap 12.3.)
+func TestInv_AWordForClaudeIsCheckedOrRefused(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	fw := &fakeWheel{waiting: true}
+	h := (&Server{Wheels: fakeWheels{id: fw}}).Handler()
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	var answers strings.Builder
+	call := func(body, remote string, headers ...string) int {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8090/api/wheel/"+id+"/handback", strings.NewReader(body))
+		r.RemoteAddr = remote
+		r.Header.Set("Content-Type", "application/json")
+		for i := 0; i+1 < len(headers); i += 2 {
+			r.Header.Set(headers[i], headers[i+1])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		answers.WriteString(w.Body.String())
+		return w.Code
+	}
+	const here = "127.0.0.1:50000"
+	if code := call(`{"note":"signed in"}`, "100.64.0.7:50000"); code != 403 || fw.handed {
+		t.Errorf("a word from another host: %d", code)
+	}
+	if code := call(`{"note":"signed in"}`, here, "Sec-Fetch-Site", "cross-site"); code != 403 || fw.handed {
+		t.Errorf("a word from another site: %d", code)
+	}
+	long, _ := json.Marshal(HandBack{Note: strings.Repeat("a", loom.MaxMemoryText+1)})
+	for _, bad := range []string{`{"note":"the password is hunter2-word"}`, `{"note":"my card is 4111 1111 1111 1111"}`, `{"note":"one\ntwo"}`, string(long)} {
+		if code := call(bad, here); code != 422 || fw.handed || !fw.waiting {
+			t.Errorf("%.50s: %d, handed back %v", bad, code, fw.handed)
+		}
+	}
+	for _, bad := range []string{`{"note":7}`, `{"note":"a","extra":1}`, `[]`} {
+		if code := call(bad, here); code != 400 || fw.handed {
+			t.Errorf("%s: %d", bad, code)
+		}
+	}
+	if s := answers.String() + logs.String(); strings.Contains(s, "hunter2") || strings.Contains(s, "4111") || strings.Contains(s, "aaaa") || !strings.Contains(s, "the browser is still yours") {
+		t.Errorf("a refused word came back, or its refusal doesn't say the browser is still theirs:\n%s", s)
+	}
+	if code := call(`{"note":"  signed in; use the second address "}`, here); code != 204 || !fw.handed || fw.note != "signed in; use the second address" {
+		t.Errorf("a word: %d %q", code, fw.note)
+	}
+	if code := call(`{"note":"again"}`, here); code != 409 {
+		t.Errorf("a word after hand back: %d", code)
+	}
+	for _, body := range []string{"", "{}", `{"note":""}`} {
+		fw.waiting, fw.handed, fw.note = true, false, "x"
+		if code := call(body, here); code != 204 || !fw.handed || fw.note != "" {
+			t.Errorf("a plain hand back (%q): %d %q", body, code, fw.note)
+		}
 	}
 }

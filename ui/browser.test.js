@@ -843,9 +843,12 @@ test("a step waiting for you can be driven here, and handed back", async () => {
   for (const scheme of ["light", "dark"]) {
     const { p, ctx, errors } = await page({ scheme });
     await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
-      const res = await r.fetch(), d = await res.json();
-      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
-      r.fulfill({ response: res, json: d });
+      // The page asks on as the test ends: a request cut off then is no failure.
+      try {
+        const res = await r.fetch(), d = await res.json();
+        d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+        await r.fulfill({ response: res, json: d });
+      } catch {}
     });
     const inputs = [];
     let handed = false;
@@ -885,9 +888,11 @@ test("a step waiting for you can be driven here, and handed back", async () => {
   // A UI whose worker isn't the step's says where to take it.
   const { p, ctx, errors } = await page({});
   await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
-    const res = await r.fetch(), d = await res.json();
-    d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
-    r.fulfill({ response: res, json: d });
+    try {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      await r.fulfill({ response: res, json: d });
+    } catch {}
   });
   await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [{ ...frame, here: false }] }) }));
   await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
@@ -927,7 +932,13 @@ test("a running step's wheel can be taken, driven and handed back", async () => 
     await ctx.route(`**/api/wheel/${take}/take`, (r) => { asks++; frame = { ...running, asked: true }; r.fulfill({ status: 204 }); });
     await ctx.route(`**/api/wheel/${id}/frame*`, (r) => r.fulfill({ contentType: "image/jpeg", body: jpeg }));
     await ctx.route(`**/api/wheel/${id}/input`, (r) => { inputs.push(r.request().postDataJSON()); r.fulfill({ status: 204 }); });
-    await ctx.route(`**/api/wheel/${id}/handback`, (r) => { handed = true; frame = { ...running, canTake: true }; r.fulfill({ status: 204 }); });
+    const notes = [];
+    await ctx.route(`**/api/wheel/${id}/handback`, (r) => {
+      const body = r.request().postDataJSON();
+      notes.push(body);
+      if (/hunter2/.test(body.note || "")) return r.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ error: "That word for Claude wasn't sent, and the browser is still yours: that looks like a password." }) });
+      handed = true; frame = { ...running, canTake: true }; r.fulfill({ status: 204 });
+    });
     await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
     const ask = p.getByRole("group", { name: "Take the wheel" });
     await ask.waitFor();
@@ -976,8 +987,22 @@ test("a running step's wheel can be taken, driven and handed back", async () => 
     assert.deepEqual(inputs.filter((i) => i.key !== undefined), [], "the paste shortcut sent a key");
     assert.deepEqual(inputs.filter((i) => i.paste !== undefined)[0], { paste: "pasted s3cret\nline 2" });
     assert.ok(!(await p.content()).includes("pasted s3cret"), "what was pasted is shown on the page");
+    // A word for Claude goes with Hand back (roadmap 12.3). The page says
+    // where it goes; one the server refuses is shown as refused, and the
+    // browser stays yours; typing it sends the step's browser no key.
+    inputs.length = 0;
+    const word = wheel.getByLabel("A word for Claude, if you like");
+    assert.match(await wheel.textContent(), /sent to Claude and kept in this run's record\. Never a password or a code/);
+    await word.fill("the password is hunter2");
+    await wheel.getByRole("button", { name: "Hand back" }).click();
+    await wheel.getByText("That word for Claude wasn't sent").waitFor();
+    assert.equal(handed, false);
+    assert.equal(await view.count(), 1, "a refused word handed the browser back");
+    await word.fill("signed in; use the second address");
+    assert.deepEqual(inputs, [], "typing the word sent keys to the step's browser");
     await wheel.getByRole("button", { name: "Hand back" }).click();
     await p.waitForFunction(() => !document.querySelector(".wheel-view"));
+    assert.deepEqual(notes, [{ note: "the password is hunter2" }, { note: "signed in; use the second address" }]);
     assert.equal(handed, true);
     // The step runs on, and can be taken again.
     await p.getByRole("group", { name: "Take the wheel" }).getByRole("button", { name: "Take the wheel" }).waitFor();

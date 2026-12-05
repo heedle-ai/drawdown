@@ -537,6 +537,7 @@ function ActWork({ act: a, part = "all" }) {
             ${c.replayed && html`<${Pill} cls="k-other" plain>replayed<//>`}
             ${overs.has(i) && html`<${Pill} cls="k-other" plain>${DD.handOverWords(overs.get(i))}<//>`}
             ${c.url && html`<span class="mono muted act-url">${c.url}</span>`}</div>
+          ${overs.has(i) && overs.get(i).note && html`<p class="muted">The person's word for Claude: <q>${overs.get(i).note}</q></p>`}
           <pre class="cmd-out">${DD.visible(c.input)}</pre>
           ${c.output && html`<details><summary>${c.isError ? "What went wrong" : "What it saw"}</summary><pre class="cmd-out">${DD.visible(c.output)}${c.truncated ? "\n[cut]" : ""}</pre></details>`}
           ${c.screenshot && html`<img class="act-shot" src=${c.screenshot} alt=${`After action ${i + 1}, ${c.tool.replace(/^browser_/, "")}${c.url ? ", on " + c.url : ""}`} loading="lazy" />`}
@@ -3335,9 +3336,13 @@ function TakeTheWheel({ wheel }) {
     box.addEventListener("wheel", wheelTurn, { passive: false });
     return () => box.removeEventListener("wheel", wheelTurn);
   }, [wheel.id, wheel.here, handed]);
+  // A word for Claude, if you leave one (roadmap 12.3): it is sent to
+  // Claude and kept in the record, and one that may not go is refused,
+  // the browser still yours.
+  const [note, setNote] = useState("");
   const handBack = async () => {
     setBusy(true);
-    const r = await api(`/api/wheel/${wheel.id}/handback`, {});
+    const r = await api(`/api/wheel/${wheel.id}/handback`, note.trim() ? { note: note.trim() } : {});
     setBusy(false);
     if (r.ok || r.status === 409) setHanded(true);
     else setError((r.data && r.data.error) || String(r.data));
@@ -3355,7 +3360,10 @@ function TakeTheWheel({ wheel }) {
           <img src=${`/api/wheel/${wheel.id}/frame?n=${n}`} alt=${"The page on " + wheel.url} onClick=${click} draggable="false" />
         </div>
         <div class="cmd-line"><span class="mono muted">${wheel.url}</span>
-          <span style=${{ marginLeft: "auto" }}><button class="primary" disabled=${busy} onClick=${handBack}>${busy ? "Handing back…" : "Hand back"}</button></span></div>`}
+          <span style=${{ marginLeft: "auto" }}><button class="primary" disabled=${busy} onClick=${handBack}>${busy ? "Handing back…" : "Hand back"}</button></span></div>
+        <label class="wheel-note"><span>A word for Claude, if you like</span>
+          <input type="text" maxLength="500" value=${note} onInput=${(e) => setNote(e.target.value)} placeholder="signed in; use the second address" aria-describedby=${"note-" + wheel.id} /></label>
+        <p class="muted" id=${"note-" + wheel.id}>It goes with Hand back: one line, sent to Claude and kept in this run's record. Never a password or a code: one that looks like a secret isn't sent.</p>`}
       ${error && html`<p class="error">${error}</p>`}
     </div>`;
 }

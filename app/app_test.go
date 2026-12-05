@@ -155,3 +155,21 @@ func TestInv_PricesAreBesideTheConnectors(t *testing.T) {
 		t.Error("drawdown's worker doesn't resume schedules in a new month")
 	}
 }
+
+// TestInv_TheWorkersWheelsCheckEveryWord: the wheels heedle's worker and
+// UI share check a word for Claude with loom's CheckNote, so one that
+// looks like a secret is refused wherever it comes from, and Run makes no
+// other wheels. (Roadmap 12.3.)
+func TestInv_TheWorkersWheelsCheckEveryWord(t *testing.T) {
+	ws := newWheels()
+	if ws.CheckNote == nil || ws.CheckNote("the password is hunter2") == nil || ws.CheckNote("signed in; use the second address") != nil {
+		t.Error("the worker's wheels don't check a word for Claude as loom does")
+	}
+	src, err := os.ReadFile("app.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(src), "pirn.Wheels{") != 1 || !strings.Contains(string(src), "wheels := newWheels()") {
+		t.Error("Run makes wheels of its own, which may check nothing")
+	}
+}

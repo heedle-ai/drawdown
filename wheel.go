@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/heedle-ai/pirn"
 	"github.com/heedle-ai/reed"
@@ -27,6 +28,9 @@ type Wheel interface {
 	Paste(text string) error
 	Frame() reed.Frame
 	HandBack()
+	// HandBackWith hands back with a word for Claude, if it may go: it
+	// is sent to Claude and kept in the record (roadmap 12.3).
+	HandBackWith(note string) error
 }
 
 // Wheels finds the steps of this process waiting for a person (Wheel),
@@ -180,14 +184,36 @@ type WheelInput struct {
 // each written as JSON may write it (six bytes at most), and the rest.
 const maxWheelInput = 6*reed.MaxPaste + 1<<10
 
-// wheelHandBack gives the browser back to Claude.
+// wheelHandBack gives the browser back to Claude, with a word for it if
+// the request carries one (HandBack; roadmap 12.3). The word is sent to
+// Claude and kept in the run's record, as the page says; one that may not
+// go (it looks like a secret, or isn't one bounded line) is refused
+// without being repeated or logged, and the browser stays with the person.
 func (s *Server) wheelHandBack(w http.ResponseWriter, r *http.Request) {
 	wh, ok := s.wheel(w, r)
 	if !ok {
 		return
 	}
-	wh.HandBack()
-	w.WriteHeader(http.StatusNoContent)
+	var in HandBack
+	if r.ContentLength != 0 && !readJSONUpTo(w, r, &in, 8<<10) {
+		return
+	}
+	err := wh.HandBackWith(in.Note)
+	switch {
+	case errors.Is(err, pirn.ErrNotWaiting):
+		writeJSON(w, http.StatusConflict, apiError{Error: "That step isn't waiting for you any more."})
+	case errors.Is(err, pirn.ErrNote):
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{Error: "That word for Claude wasn't sent, and the browser is still yours" + strings.TrimPrefix(err.Error(), pirn.ErrNote.Error()) + "."})
+	case err != nil:
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "The browser couldn't be handed back."})
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// HandBack is what a hand back may carry: Note, one line for Claude.
+type HandBack struct {
+	Note string `json:"note,omitempty"`
 }
 
 // takingOf is how the act step a live frame shows stands in this process,

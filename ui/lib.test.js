@@ -1083,3 +1083,11 @@ test("scroll and paste while driving", () => {
   // The shortcut still sends no key.
   assert.equal(DD.wheelKey({ key: "v", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }), null);
 });
+
+// Roadmap 12.3: a hand-over's record may carry the word the person left
+// Claude: text, and only on one that was handed back.
+test("a word for Claude in the record", () => {
+  const over = (h) => actJSON({ handOvers: [{ by: "claude", reason: "Sign in.", call: 1, ended: "handed_back", ...h }] });
+  assert.equal(DD.parse(over({ note: "signed in; use the second address" })).act.handOvers[0].note, "signed in; use the second address");
+  for (const bad of [{ note: 7 }, { note: ["x"] }, { note: "x", ended: "no_one_came" }, { note: "x", ended: "stopped" }]) assert.deepEqual(DD.parse(over(bad)), { text: over(bad) }, JSON.stringify(bad));
+});
