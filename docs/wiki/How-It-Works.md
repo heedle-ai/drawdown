@@ -62,6 +62,7 @@ All responses are JSON except the diffs, which are plain text.
 | `GET /api/system` | | What the System page shows: `{"containers", "images", "keep", "machine", "notes", "errors"}`. Only from this machine (403 otherwise; see [The System page](#the-system-page)); 501 for a server that doesn't see its machine |
 | `POST /api/system/stop` | `{"workflow", "run"}` | Stops exactly that run through Temporal (loom's `Cancel`), never a newer run of the same workflow ID: `{"workflow", "run"}`. Only from this machine. 400 for a name or run ID that isn't one, or a workflow that isn't a run, 409 for a run that has ended, 502 if Temporal failed |
 | `POST /api/system/prune` | `{}` | Removes heedle's old images (bobbin's `PruneImages`): `{"removed"}`. Only from this machine. 409 if the server doesn't know the images its release pins (`-keep-images`), 502 if Podman failed, with what was removed before it did |
+| `GET /api/search?q=&ref=` | | `{"query", "results": [...], "stopped": [...]}`: what the pages list that matches `q`, best first, at most 50 (see [Find anything](#find-anything)). Each result has `kind` (`skill`, `schedule`, `program`, `run`, `connector` or `memory`), `title`, `detail`, `route` (the segments of the page that shows it), `at` (a run's time), `score`, and `marks` or `detailMarks`: the characters of the title or the detail that matched, by index. `stopped` says where it stopped early. Memories only from this machine; 400 for a query over 200 bytes |
 | `GET /api/blobdiff/{from}/{to}` | | One file's change: the unified diff of two blobs (warp's `DiffBlobs`), binary content reported but never printed. 400 unless both are full blob IDs; 413 if either is over 1 MiB (`MaxDiffBlob`), naming the `git diff` to run instead. Like `/api/diff`, it serves any object in the store by its full ID |
 
 Requests are limited to 1 MB, and unknown JSON fields and trailing data are rejected. Every `ref` (query parameter or body field) is optional and defaults to the server's `-ref`; otherwise it must be a valid ref under `refs/loom/` (400 if not).
@@ -87,6 +88,31 @@ The bar asks once when the page loads and again whenever the route changes, neve
 There's no commands count any more. It looked like a button and did nothing, and a list of commands wouldn't add anything: `/api/info` has only their names, and **New run**'s **Insert a command** row already lists every one, with what it inserts.
 
 On a narrow screen the sections take a row of their own under the brand (at 375 px, Memory wraps to a second line of it), and Temporal moves up beside the history picker, still last for the keyboard; at 375 px wide nothing scrolls sideways, and a long agent name wraps. CI checks the bar in Chromium (`ui/topbar.check.js`, the `topbar` step): every route marks exactly its section, the bar fits at 375 and 1280 px in light and dark mode (and an agent's page at 320 px), every link is reached by keyboard with a visible focus ring, and broken answers give no count.
+
+## Find anything
+
+Press **/** anywhere outside a field and a box opens: type, and it finds runs, programs, skills, schedules, connectors and memories as you type. **↑** and **↓** choose, **Enter** opens the page that shows the result, **Esc** closes and puts focus back where it was. In a field, the editor, a step's browser you are driving or a dialog, `/` is just typed.
+
+[[/images/palette.png|alt=The palette over the home page: wd typed, and a skill weekday-digest with its w and d marked, a schedule, a program, a run by its commit, a connector and a memory, each with a pill saying its kind; a line under them says only the latest 200 records were searched]]
+
+The page only asks and draws: `GET /api/search?q=` matches and ranks in Go (`search.go`), so the order is tested. It looks through what the pages already list, and nothing else:
+
+| Kind | What is matched | From | Opens |
+|---|---|---|---|
+| run | its commit, workflow ID or run ID | the records the runs list reads: the latest 200 of the history shown | the run |
+| program | its text, each program once | the same records | its latest run |
+| skill | its name, else its description; imports waiting for review too | the Skills page's list, read again only when a skill's ref has moved | the skill, or its review |
+| schedule | its name, else its program | Temporal's schedules, asked at most once in 5 seconds | Schedules |
+| connector | its name, else its address | the connectors file, as it is now | Connectors |
+| memory | its text | the memory file, as it is | Memory |
+
+Matching is [sley](https://github.com/heedle-ai/sley)'s `Score`: the letters you type, in order, ignoring case, a letter at the start of a word scoring more than one inside it and an unbroken run more than a jump. A match is kept only when it is tight: after its first letter, each letter follows the one before it or starts a word. So `lisb` finds Lisbon and `wd` finds weekday-digest, but letters scattered through a long text find nothing. Results come best score first; equal scores by kind in the order skill, schedule, program, run, connector, memory, then by title: the same query over the same things always gives the same list (`TestInv_SearchRankingIsFixed`). The characters that matched come back as `marks`, and the page marks them.
+
+**It is bounded, and says when it stops.** A query is at most 200 bytes (`MaxSearchQuery`), an answer at most 50 results (`MaxSearchResults`), and the records read are the 200 the runs list reads (`ListLimit`). `stopped` says, a sentence each, when a history has older records that weren't read, when more matched than are listed, and when schedules, connectors or memory couldn't be looked at; the box shows each under the results (`TestInv_SearchIsBounded`, `TestSearch_SaysWhatItCouldntSearch`). Titles and details are cut to 300 characters.
+
+**It only reads.** A search moves no ref and writes nothing to the store (it has only the read-only `History`), leaves the memory file as it is (nothing is marked used), and never asks the keychain anything: a connector is found by its name and address from the connectors file, never by a key or a key's name (`TestInv_SearchChangesNothing`). Records are read as they are, in which a person's details are placeholders already. What heedle remembers is found only from this machine, as the Memory page shows it only there; through a proxy, or on a server given `-hosts`, a search finds everything else and no memory. Like every request, a search from another site's page or a rebound name is refused (`TestInv_SearchKeepsMemoryToThisMachine`).
+
+The page reads an answer only if it is well formed (`lib.js`'s `asSearch`: a known kind, a route one of its own pages takes, marks inside the text), builds each link from the route as its own `#/` hash, and draws titles, details and marked characters as text, never HTML (`marked`; `ui/lib.test.js`, and in Chromium `ui/palette.check.js`, CI's `palette` step). An answer to an earlier query is dropped.
 
 ## Histories
 
@@ -313,7 +339,7 @@ These checks are tested in `TestGuard_RefusesCrossSiteAndRebinding`, `TestPage` 
 
 ## The page
 
-`static/index.html`, `static/lib.js` and `static/app.js`, embedded in the binary. `lib.js` holds the page's pure logic (reading outputs, durations, the timeline's span), which CI tests with Node (`node --test ui/lib.test.js`), and CI opens the page in Chromium to check the top bar (`ui/topbar.check.js`); every step output is read through its checked parse, so JSON that only looks like a page or an answer is shown as text. No build step: the libraries load from jsDelivr, each pinned to an exact version with a Subresource Integrity hash, so the browser refuses a file that doesn't match.
+`static/index.html`, `static/lib.js` and `static/app.js`, embedded in the binary. `lib.js` holds the page's pure logic (reading outputs, durations, the timeline's span), which CI tests with Node (`node --test ui/lib.test.js`), and CI opens the page in Chromium to check the top bar (`ui/topbar.check.js`) and the palette (`ui/palette.check.js`); every step output is read through its checked parse, so JSON that only looks like a page or an answer is shown as text. No build step: the libraries load from jsDelivr, each pinned to an exact version with a Subresource Integrity hash, so the browser refuses a file that doesn't match.
 
 | Library | Version | Used for |
 |---|---|---|

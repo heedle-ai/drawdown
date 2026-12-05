@@ -9,6 +9,7 @@ require (
 	github.com/heedle-ai/pirn v0.0.0
 	github.com/heedle-ai/reed v0.0.0
 	github.com/heedle-ai/shuttle v0.0.0
+	github.com/heedle-ai/sley v0.0.0
 	github.com/heedle-ai/treadle v0.0.0
 	github.com/heedle-ai/warp v0.0.0
 	github.com/modelcontextprotocol/go-sdk v1.5.0
@@ -43,7 +44,6 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.2 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.22.0 // indirect
-	github.com/heedle-ai/sley v0.0.0 // indirect
 	github.com/heedle-ai/weft v0.0.0 // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
 	github.com/moby/buildkit v0.10.6 // indirect

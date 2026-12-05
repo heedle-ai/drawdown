@@ -1309,4 +1309,76 @@ const DD = (() => {
 
   return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint };
 })();
+
+// === Find anything (roadmap 12.4): the palette's logic ======================
+// Added to DD here, after it is made, so the list above stays as it was.
+Object.assign(DD, (() => {
+  const str = (v) => typeof v === "string";
+  // SEARCH_KINDS are the kinds of thing a search finds, each with the word
+  // its row shows and its dye.
+  const SEARCH_KINDS = { skill: { label: "skill", dye: "skill" }, schedule: { label: "schedule", dye: "record" }, program: { label: "program", dye: "source" },
+    run: { label: "run", dye: "record" }, connector: { label: "connector", dye: "agent" }, memory: { label: "memory", dye: "ask" } };
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  // marksOf is v if it's a list of places in text (its characters, by
+  // code point), rising; undefined is none; anything else is null.
+  function marksOf(v, text) {
+    if (v === undefined || v === null) return [];
+    const n = Array.from(text).length;
+    if (!Array.isArray(v) || !v.every((m, i) => Number.isInteger(m) && m >= 0 && m < n && (i === 0 || m > v[i - 1]))) return null;
+    return v;
+  }
+  // asSearch is /api/search's answer, if well formed: its results, each of
+  // a known kind, with a title, the route of a page the app has, and marks
+  // that are places in its title or detail; and where it stopped early.
+  // Anything else is null: a row is drawn only from an answer understood.
+  function asSearch(v) {
+    if (!v || typeof v !== "object" || !str(v.query) || !Array.isArray(v.results)) return null;
+    if (v.stopped !== undefined && v.stopped !== null && !(Array.isArray(v.stopped) && v.stopped.every(str))) return null;
+    const results = [];
+    for (const r of v.results) {
+      if (!r || typeof r !== "object" || !str(r.kind) || !own(SEARCH_KINDS, r.kind) || !str(r.title) || !r.title) return null;
+      if (r.detail !== undefined && !str(r.detail)) return null;
+      if (!Array.isArray(r.route) || !r.route.every(str) || DD.page(r.route).name === "home") return null;
+      if (r.at !== undefined && (!str(r.at) || Number.isNaN(Date.parse(r.at)))) return null;
+      const detail = r.detail || "", marks = marksOf(r.marks, r.title), detailMarks = marksOf(r.detailMarks, detail);
+      if (!marks || !detailMarks) return null;
+      results.push({ kind: r.kind, title: r.title, detail, route: r.route, at: r.at || "", marks, detailMarks });
+    }
+    return { query: v.query, results, stopped: v.stopped || [] };
+  }
+  // marked splits text into pieces for drawing, the characters at marks
+  // (by code point) as hits: [{text, hit}], hits side by side joined. The
+  // pieces joined are text exactly; the page draws each as text.
+  function marked(text, marks) {
+    const at = new Set(marks || []), out = [];
+    Array.from(String(text)).forEach((ch, i) => {
+      const hit = at.has(i), last = out[out.length - 1];
+      if (last && last.hit === hit) last.text += ch;
+      else out.push({ text: ch, hit });
+    });
+    return out;
+  }
+  // searchHref is a result's link: its route as the app's hash.
+  const searchHref = (route) => "#/" + route.map(encodeURIComponent).join("/");
+  // opensPalette says whether a key press opens the palette: "/" alone,
+  // not while typing somewhere (typing: the key went to a field, an
+  // editor, a step's browser or a dialog), not mid-composition, and not a
+  // key something else already took.
+  function opensPalette(e, typing) {
+    return !!e && e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !e.defaultPrevented && !typing;
+  }
+  // paletteMove is the row chosen after a key, of count rows with the one
+  // at index chosen: the arrows go round, Home and End to the ends; any
+  // other key, or no rows, leaves it.
+  function paletteMove(index, count, key) {
+    if (!(count > 0)) return 0;
+    const i = Math.min(Math.max(0, index | 0), count - 1);
+    if (key === "ArrowDown") return (i + 1) % count;
+    if (key === "ArrowUp") return (i + count - 1) % count;
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return i;
+  }
+  return { SEARCH_KINDS, asSearch, marked, searchHref, opensPalette, paletteMove };
+})());
 if (typeof module !== "undefined") module.exports = DD;
