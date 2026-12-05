@@ -651,6 +651,70 @@ test("the Costs page shows this month by model, with the price table's date", as
   }
 });
 
+// Roadmap 12.5: before a run, New run and a proposal's card say what the
+// program may use of Claude: at most, from its steps' limits, and, for a
+// program that has run (the test's server records three runs of TRIP when
+// asked, with Temporal's times for two), what it usually does. Every
+// dollar figure says "at most" or "est.".
+const TRIP = '(pipe (ask "Plan three days in Lisbon; I like food, tiles and viewpoints.") (agent "Find the tile museums and their opening hours."))';
+const marked = (text) => { for (const m of text.matchAll(/\$[0-9.]+/g)) assert.match(text.slice(Math.max(0, m.index - 12), m.index + m[0].length + 6), /at most|est\./, text); };
+test("New run and a proposal's card say what a program may use before it runs", async () => {
+  await post("/test/seed-estimates", {});
+  const want = await post("/api/estimate", { program: TRIP });
+  assert.equal(want.usually.runs, 3);
+  assert.equal(want.usually.time.runs, 2);
+  const usually = `Usually ${DDcount(want.usually.tokens.input)} tokens in and ${DDcount(want.usually.tokens.output)} out, $${want.usually.usd.toFixed(2)} est. a run.`;
+  const check = async (est) => {
+    await est.waitFor();
+    const text = (await est.innerText()).replace(/\s+/g, " ");
+    assert.ok(text.includes("At most 93 requests to Claude, which can write 380,928 tokens: at most $3.81 of claude-sonnet-5-5 output."), text);
+    assert.ok(text.includes("What Claude reads has no limit of the program's, so this is not a limit on the whole cost."), text);
+    assert.ok(text.includes(usually), text);
+    assert.ok(text.includes("This is the median of its last 3 runs"), text);
+    assert.ok(text.includes("It takes about 1 min 33 s (est.): its long pole, n0 then n1, at each step's median time, from the 2 runs Temporal still has."), text);
+    assert.ok(text.includes("prices as of 2026-11-05"), text);
+    marked(text);
+    await est.locator("summary").click();
+    const rows = await est.locator("tbody tr").evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.trim())));
+    assert.deepEqual(rows.map((r) => [r[0], r[3]]), [["n0 ask", "3.0 s"], ["n1 agent", "1 min 30 s"]]);
+    for (const r of rows) { assert.match(r[1], /^[\d,]+ in, [\d,]+ out$/); assert.match(r[2], /^(<)?\$\d+\.\d\d est\.$/); }
+  };
+  for (const [width, scheme] of [[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]]) {
+    const { p, ctx, errors } = await page({ width, scheme, program: TRIP });
+    await check(p.locator(".estimate"));
+    // It stays inside its panel, its step-by-step table too, at phone width.
+    const cut = await p.evaluate(() => {
+      const est = document.querySelector(".estimate"), panel = est.closest(".panel").getBoundingClientRect();
+      return [est, ...est.querySelectorAll("p, table, tr > :last-child")].filter((el) => el.getBoundingClientRect().right > panel.right + 0.5).length;
+    });
+    assert.equal(cut, 0, `${width}px: the estimate is cut off`);
+    assert.deepEqual(errors, []);
+    if (process.env.DRAWDOWN_SHOTS) await p.locator(".estimate").screenshot({ path: path.join(process.env.DRAWDOWN_SHOTS, `estimate-${width}-${scheme}.png`) });
+    await ctx.close();
+  }
+  // A proposal's card says the same of its program, above Run.
+  const plan = (await post("/api/compile", { program: TRIP })).plan;
+  const { p, ctx, errors } = await page({ program: "", ask: { summary: "Three days in Lisbon: a plan, then the tile museums and their hours.", program: TRIP, plan, ready: { needs: [], ready: true } } });
+  await p.locator(".front-row input").fill("Plan three days in Lisbon");
+  await p.getByRole("button", { name: "Ask", exact: true }).click();
+  const card = p.locator(".proposal").first();
+  await check(card.locator(".estimate"));
+  assert.deepEqual(errors, []);
+  if (process.env.DRAWDOWN_SHOTS) await card.screenshot({ path: path.join(process.env.DRAWDOWN_SHOTS, "estimate-card.png") });
+  // A program that has never run has only "at most", and says so.
+  await p.getByRole("textbox", { name: "program", exact: true }).click();
+  await p.keyboard.type('(ask "Something nobody asked before.")');
+  const fresh = p.locator(".panel:not(.proposal) > .estimate");
+  await fresh.waitFor();
+  await p.waitForFunction(() => [...document.querySelectorAll(".panel:not(.proposal) > .estimate")].some((e) => e.textContent.includes("Nothing to go on yet")));
+  const text = (await fresh.innerText()).replace(/\s+/g, " ");
+  assert.ok(text.includes("At most 3 requests to Claude, which can write 12,288 tokens: at most $0.13 of claude-sonnet-5-5 output."), text);
+  assert.ok(text.includes("Usually Nothing to go on yet: no run of this program is recorded on this history."), text);
+  marked(text);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 // Roadmap 10.4: a budget set on the Schedules page pauses the schedule
 // before its second run, and the page and the top bar say so.
 test("a schedule's budget is set on its page, and pauses it before its second run", async () => {
@@ -682,6 +746,42 @@ test("a schedule's budget is set on its page, and pauses it before its second ru
 });
 
 // === Share a skill (roadmap 10.6) ===========================================
+
+// Roadmap 12.5: the Costs page says where each schedule with a budget is
+// heading this month: what it has used, the runs still due by its own
+// times, and the month's end at this month's median run; as an estimate
+// that decides nothing.
+test("the Costs page says where a budgeted schedule's month is heading", async () => {
+  for (const name of ["tiles-daily", "tiles-resting"]) {
+    const made = await post("/api/schedules", { name, program: `(ask "Which tile museums are open today? ${name}")`, cron: "0 9 * * *", timeZone: "Europe/Lisbon" });
+    assert.equal(made.name, name);
+    await post(`/api/schedules/${name}/budget`, { usd: 0.05 });
+    for (let i = 0; i < 2; i++) await post(`/api/schedules/${name}/run`, {});
+  }
+  await post("/api/schedules/tiles-resting/pause", {});
+  const f = (await (await fetch(BASE + "/api/costs")).json()).forecasts.find((x) => x.schedule === "tiles-daily");
+  assert.equal(f.runs, 2);
+  for (const [width, scheme] of [[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]]) {
+    const { p, ctx, errors } = await page({ width, scheme, hash: "#/costs" });
+    const panel = p.locator(".panel.costs.heading");
+    await panel.waitFor();
+    assert.equal(await p.locator("h3", { hasText: "Where the month is heading" }).count(), 1);
+    const text = (await panel.locator(".forecast", { hasText: "tiles-daily" }).innerText()).replace(/\s+/g, " ");
+    assert.match(text, /^tiles-daily \$0\.\d\d est\. so far in \w+ \d{4} \(Europe\/Lisbon\), 2 runs recorded; budget \$0\.05 a month/, text);
+    if (f.due > 0) assert.match(text, new RegExp(`${f.due} runs? still due; at this month's median of \\$0\\.\\d\\d est\\. a run, the month would end near \\$\\d+\\.\\d\\d est\\. Over its \\$0\\.05 budget: it pauses when it gets there\\.$`), text);
+    else assert.match(text, /No run still due this month\. Within its \$0\.05 budget\.$/, text);
+    const resting = (await panel.locator(".forecast", { hasText: "tiles-resting" }).innerText()).replace(/\s+/g, " ");
+    assert.match(resting, /Paused, so no run is due\. Within its \$0\.05 budget\.$/, resting);
+    // Every dollar figure is an estimate, or the budget.
+    for (const s of [text, resting]) for (const m of s.matchAll(/\$[0-9.]+/g)) assert.match(s.slice(Math.max(0, m.index - 8), m.index + m[0].length + 8), /est\.|budget/, s);
+    assert.match(await panel.locator("p.muted").last().textContent(), /it decides nothing: the budget is still checked before every run/);
+    const over = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(over, 0, `${width}px scrolls sideways`);
+    assert.deepEqual(errors, []);
+    if (process.env.DRAWDOWN_SHOTS) await panel.screenshot({ path: path.join(process.env.DRAWDOWN_SHOTS, `costs-heading-${width}-${scheme}.png`) });
+    await ctx.close();
+  }
+});
 
 const b64 = (s) => Buffer.from(s).toString("base64");
 const postJSON = async (url, body) => (await fetch(BASE + url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();

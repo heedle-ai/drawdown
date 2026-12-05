@@ -900,6 +900,86 @@ test("a schedule its budget paused is counted, and its budget read (roadmap 10.4
 });
 
 // Roadmap 10.6: the Share panel's command and link.
+test("an estimate says at most and usually, each dollar figure marked (roadmap 12.5)", () => {
+  const most = { model: "claude-sonnet-5-5", requests: 93, outputTokens: 380928, outputUSD: 3.80928, asOf: "2026-11-05", source: "https://platform.claude.com/docs/en/about-claude/pricing",
+    steps: [{ node: "n0", kind: "ask", attempts: 3, turns: 1, requests: 3, outputTokens: 12288 }, { node: "n1", kind: "agent", attempts: 3, turns: 30, requests: 90, outputTokens: 368640 }] };
+  const usually = { runs: 12, counted: 11, from: "2026-11-20T09:00:00Z", to: "2026-12-04T09:00:00Z", tokens: { input: 33000, output: 3300 }, usd: 0.099, replayed: 2, asOf: "2026-11-05", source: "s",
+    steps: [{ node: "n0", kind: "ask", tokens: { input: 3000, output: 300 }, usd: 0.009, ms: 2100 }, { node: "n1", kind: "agent", tokens: { input: 30000, output: 3000 }, usd: 0.09, ms: 80000, replayed: 2 },
+      { node: "n2", ms: 40 }, { node: "n3" }],
+    time: { runs: 3, ms: 82100, path: ["n0", "n1"] } };
+  const e = DD.asEstimate({ atMost: most, usually });
+  assert.ok(e);
+  assert.deepEqual(DD.estimateLines(e), [
+    { k: "At most", text: "93 requests to Claude, which can write 380,928 tokens: at most $3.81 of claude-sonnet-5-5 output.",
+      note: "What Claude reads has no limit of the program's, so this is not a limit on the whole cost." },
+    { k: "Usually", text: "33,000 tokens in and 3,300 out, $0.10 est. a run.",
+      note: "This is the median of its last 12 runs, 2026-11-20 to 2026-12-04. 1 run left out: a step with no counts. In 2 runs an act step replayed its form without Claude." },
+    { k: "It takes", text: "about 1 min 22 s (est.):", note: "its long pole, n0 then n1, at each step's median time, from the 3 runs Temporal still has." },
+  ]);
+  assert.deepEqual(DD.estimateSteps(e), [
+    { node: "n0", kind: "ask", tokens: "3,000 in, 300 out", usd: "$0.01 est.", time: "2.1 s", replayed: "" },
+    { node: "n1", kind: "agent", tokens: "30,000 in, 3,000 out", usd: "$0.09 est.", time: "1 min 20 s", replayed: "replayed in 2" },
+    { node: "n2", kind: "", tokens: "", usd: "", time: "40 ms", replayed: "" },
+  ]);
+  // Every dollar figure says "at most" or "est.".
+  const words = (x) => [...DD.estimateLines(x).map((l) => l.text + " " + (l.note || "")), ...DD.estimateSteps(x).map((s) => s.usd)];
+  for (const w of words(e)) for (const m of w.matchAll(/\$[0-9.]+/g)) assert.match(w.slice(Math.max(0, m.index - 12), m.index + m[0].length + 6), /at most|est\./, w);
+
+  assert.equal(DD.estimateLines(DD.asEstimate({ atMost: most, usually: { ...usually, runs: 1, counted: 1, replayed: 0, from: usually.to } }))[1].note, "This is the median of its last 1 run, on 2026-12-04.");
+  // A bound rounds up to the cent, never under; your price is said.
+  assert.equal(DD.estimateLines(DD.asEstimate({ atMost: { ...most, outputUSD: 0.010001, yours: true } }))[0].text,
+    "93 requests to Claude, which can write 380,928 tokens: at most $0.02 of claude-sonnet-5-5 output (your price).");
+  // A model with no price: no dollar figure anywhere, and why.
+  const bare = { ...most, model: "claude-mythos-5-1", outputUSD: null, why: "no price for claude-mythos-5-1" };
+  const unpriced = { ...usually, usd: null, why: "2 of these runs have a step with no estimate (no price for claude-mythos-5-1)", time: null, noTime: "records hold no times, and Temporal no longer has these runs",
+    steps: [{ node: "n0", kind: "ask", tokens: { input: 3000, output: 300 } }, { node: "n1", kind: "agent" }] };
+  const none = DD.asEstimate({ atMost: bare, usually: unpriced });
+  assert.deepEqual(DD.estimateLines(none).map((l) => l.text), [
+    "93 requests to Claude, which can write 380,928 tokens. No dollar figure: no price for claude-mythos-5-1.",
+    "33,000 tokens in and 3,300 out; no estimate: 2 of these runs have a step with no estimate (no price for claude-mythos-5-1).",
+    "no time to give."]);
+  assert.equal(DD.estimateLines(none)[2].note, "Records hold no times, and Temporal no longer has these runs.");
+  assert.deepEqual(DD.estimateSteps(none).map((s) => [s.tokens, s.usd]), [["3,000 in, 300 out", "no estimate"], ["no counts", ""]]);
+  assert.ok(!words(none).join(" ").includes("$"));
+  // Before any run, and when the records can't be read.
+  assert.deepEqual(DD.estimateLines(DD.asEstimate({ atMost: most }))[1], { k: "Usually", text: "Nothing to go on yet: no run of this program is recorded on this history." });
+  assert.equal(DD.estimateLines(DD.asEstimate({ atMost: most, problem: "the store can't be read" }))[1].text, "Can't be read: the store can't be read");
+  assert.equal(DD.estimateLines(DD.asEstimate({ atMost: { ...most, requests: 0, outputTokens: 0, outputUSD: 0, steps: [] } }))[0].text, "Nothing: it asks Claude nothing.");
+  assert.equal(DD.estimateLines(DD.asEstimate({ atMost: { ...most, requests: 0, outputTokens: 0, outputUSD: null, steps: [], why: "step n0 may be tried any number of times" } }))[0].text,
+    "No limit: step n0 may be tried any number of times.");
+  // An answer that isn't well formed is refused whole: never half shown.
+  for (const bad of [null, {}, { atMost: { ...most, outputUSD: "3.8" } }, { atMost: { ...most, outputUSD: null } }, { atMost: { ...most, outputUSD: -1 } }, { atMost: { ...most, source: "javascript:alert(1)" } },
+    { atMost: { ...most, steps: [{ node: "n0" }] } }, { atMost: most, usually: { ...usually, usd: null } }, { atMost: most, usually: { ...usually, time: null } },
+    { atMost: most, usually: { ...usually, runs: 0 } }, { atMost: most, usually: { ...usually, tokens: { input: "3" } } }, { atMost: most, usually: { ...usually, time: { runs: 3, ms: 1, path: [1] } } }]) {
+    assert.equal(DD.asEstimate(bad), null, JSON.stringify(bad));
+  }
+});
+
+test("a forecast says where a schedule's month is heading, as an estimate (roadmap 12.5)", () => {
+  const f = { schedule: "news", month: "2026-12", zone: "Europe/Lisbon", budget: 0.5, spent: 0.09, runs: 3, perRun: 0.03, due: 20, projected: 0.69, over: true };
+  assert.deepEqual(DD.asForecasts([f]), [f]);
+  assert.deepEqual(DD.forecastWords(f), { spent: "$0.09 est. so far", runs: "3 runs recorded", budget: "$0.50", over: true,
+    heading: "20 runs still due; at this month's median of $0.03 est. a run, the month would end near $0.69 est.", verdict: "Over its $0.50 budget: it pauses when it gets there." });
+  assert.equal(DD.forecastWords({ ...f, due: 1, projected: 0.12, over: false }).heading, "1 run still due; at this month's median of $0.03 est. a run, the month would end near $0.12 est.");
+  assert.equal(DD.forecastWords({ ...f, due: 1, projected: 0.12, over: false }).verdict, "Within its $0.50 budget.");
+  assert.equal(DD.forecastWords({ ...f, due: 0, projected: 0.09, over: false }).heading, "No run still due this month.");
+  assert.equal(DD.forecastWords({ ...f, due: 0, paused: true, projected: 0.09, over: false }).heading, "Paused, so no run is due.");
+  // At its budget already: said as that, not as heading there.
+  assert.equal(DD.forecastWords({ ...f, spent: 0.52, projected: 1.12 }).verdict, "It has reached its $0.50 budget: its next run pauses it.");
+  assert.equal(DD.forecastWords({ ...f, spent: 0.52, due: 0, paused: true, projected: 0.52 }).verdict, "It has reached its $0.50 budget.");
+  // What the budget counts as a bound is shown as one, rounded up; no projection says why.
+  const bounded = { ...f, spent: 0.101, spentAtMost: true, perRun: null, due: 0, projected: null, over: false, why: "2 of its steps this month can only be bounded, so there is no estimate to project" };
+  assert.deepEqual(DD.forecastWords(bounded), { spent: "at most $0.11 est. so far", runs: "3 runs recorded", budget: "$0.50", over: false,
+    heading: "No projection: 2 of its steps this month can only be bounded, so there is no estimate to project.", verdict: "" });
+  assert.equal(DD.forecastWords({ ...f, spent: null, perRun: null, due: 0, projected: null, over: false, why: "1 of its steps this month have no estimate (step n0: no price for claude-mythos-5-1)" }).spent, "no estimate so far");
+  for (const w of [f, { ...f, due: 1, projected: 0.12, over: false }, bounded].map((x) => DD.forecastWords(x)))
+    for (const s of [w.spent, w.heading]) for (const m of s.matchAll(/\$[0-9.]+/g)) assert.match(s.slice(Math.max(0, m.index - 12), m.index + m[0].length + 6), /at most|est\./, s);
+  assert.deepEqual(DD.asForecasts([]), []);
+  for (const bad of [undefined, null, {}, [{ ...f, projected: null }], [{ ...f, projected: null, over: true, why: "x" }], [{ ...f, spent: "0.09" }], [{ ...f, schedule: "Not A Name" }], [{ ...f, month: "December" }], [{ ...f, over: "yes" }]]) {
+    assert.equal(DD.asForecasts(bad), null, JSON.stringify(bad));
+  }
+});
+
 test("a skill's Share panel gives a command that pastes safely, and only a GitHub folder link", () => {
   assert.equal(DD.publishCommand("trip-planner", "~/src/my-skills", "/home/ada/.heedle/store.git"),
     "heedle skills publish trip-planner -repo ~/src/my-skills -store /home/ada/.heedle/store.git");

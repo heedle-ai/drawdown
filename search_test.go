@@ -230,12 +230,8 @@ func get(t *testing.T, url string) (int, string) {
 	return res.StatusCode, string(raw)
 }
 
-// noSchedules is a Temporal that can't list schedules.
-type noSchedules struct{ *fakeTemporal }
-
-func (noSchedules) Schedules(context.Context) ([]loom.Schedule, error) {
-	return nil, fmt.Errorf("connection refused")
-}
+// noSchedules, a Temporal that can't list its schedules, is estimates_test.go's:
+// roadmap 12.4 and 12.5 each wrote the same one.
 
 // TestInv_SearchRankingIsFixed: results come best match first (a name's
 // start before letters inside it, an unbroken run before a jump), equal

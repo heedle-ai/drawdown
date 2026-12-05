@@ -31,6 +31,12 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request) {
 	// What heedle remembers is yours: shown and changed only from this
 	// machine, and sent only with requests from it (review 47).
 	req.NoMemory = req.NoMemory || !fromThisMachine(r, s.Hosts)
+	// The history its estimate is for (roadmap 12.5), as every ref here.
+	ref, err := s.ref(r.Context(), req.Ref)
+	if badRef(w, err) {
+		return
+	}
+	req.Ref = ref
 	ctx, cancel := context.WithTimeout(r.Context(), loom.AskTimeout+90*time.Second)
 	defer cancel()
 	out, err := s.Temporal.Ask(ctx, req)

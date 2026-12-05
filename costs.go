@@ -270,6 +270,16 @@ func (s *Server) costs(w http.ResponseWriter, r *http.Request) {
 	if perr != nil {
 		resp["pricesError"] = perr.Error()
 	}
+	// Where each budgeted schedule's month is heading (roadmap 12.5): for
+	// the month now is in, never a past one. If that can't be said, the
+	// rest of the page still answers.
+	if now := time.Now(); !now.Before(start) && now.Before(end) {
+		forecasts, problem := s.forecasts(ctx, now)
+		resp["forecasts"] = forecasts
+		if problem != "" {
+			resp["forecastError"] = problem
+		}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
