@@ -3309,6 +3309,7 @@ function TakeTheWheel({ wheel }) {
   return html`
     <div class="take-wheel" role="group" aria-label=${yours ? "You have the wheel" : "heedle needs you"}>
       ${yours ? html`<p><strong>You have the wheel.</strong> The step paused before its next action, and waits for you.</p>`
+        : wheel.by === "rule" ? html`<p><strong>heedle needs you.</strong> The step stopped by itself: ${DD.ruleWords(wheel.rule)}.</p>`
         : html`<p><strong>heedle needs you.</strong> Claude says: <q>${wheel.reason}</q></p>`}
       ${!wheel.here ? html`<p class="muted">Take the wheel on the machine whose heedle runs this step: its browser can only be driven from there.</p>`
         : handed ? html`<p class="muted">Handed back: Claude carries on from this page.</p>`

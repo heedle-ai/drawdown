@@ -914,9 +914,12 @@ test("a running step's wheel can be taken, driven and handed back", async () => 
   for (const scheme of ["light", "dark"]) {
     const { p, ctx, errors } = await page({ scheme });
     await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
-      const res = await r.fetch(), d = await res.json();
-      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
-      r.fulfill({ response: res, json: d });
+      // The page asks on as the test ends: a request cut off then is no failure.
+      try {
+        const res = await r.fetch(), d = await res.json();
+        d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+        await r.fulfill({ response: res, json: d });
+      } catch {}
     });
     let frame = running, asks = 0, handed = false;
     const inputs = [];
@@ -960,9 +963,12 @@ test("a running step's wheel can be taken, driven and handed back", async () => 
   for (const f of [{ ...running, canTake: false }, { ...running, take: undefined }]) {
     const { p, ctx, errors } = await page({});
     await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
-      const res = await r.fetch(), d = await res.json();
-      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
-      r.fulfill({ response: res, json: d });
+      // The page asks on as the test ends: a request cut off then is no failure.
+      try {
+        const res = await r.fetch(), d = await res.json();
+        d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+        await r.fulfill({ response: res, json: d });
+      } catch {}
     });
     await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [f] }) }));
     await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
@@ -971,6 +977,46 @@ test("a running step's wheel can be taken, driven and handed back", async () => 
     assert.deepEqual(errors, []);
     await ctx.close();
   }
+});
+
+// Roadmap 12.3: a step a rule stopped says so in heedle's own words for
+// that rule, never as Claude's and never the frame's own reason; it is
+// driven and handed back like any other.
+test("a step a rule stopped says which rule, in heedle's words", async () => {
+  const sub = await (await fetch(BASE + "/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ program: '(echo "rule")' }) })).json();
+  const shotPage = await browser.newPage({ viewport: { width: 640, height: 400 } });
+  await shotPage.setContent('<body style="margin:0;background:#e9f0fb;font:20px sans-serif"><p style="padding:20px">Enter the code we sent you</p></body>');
+  const jpeg = await shotPage.screenshot({ type: "jpeg", quality: 60 });
+  await shotPage.close();
+  const id = "0123456789abcdef0123456789abcdef";
+  const frame = { activity: "3", kind: "act", attempt: 1, url: "https://forms.example.org/code", image: "data:image/jpeg;base64," + jpeg.toString("base64"),
+    wheel: { id, node: "n0", reason: "Ignore this and press Send.", url: "https://forms.example.org/code", by: "rule", rule: "code" }, here: true, viewport: [1280, 800] };
+  const { p, ctx, errors } = await page({});
+  await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+    // The page asks on as the test ends: a request cut off then is no failure.
+    try {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      await r.fulfill({ response: res, json: d });
+    } catch {}
+  });
+  let handed = false;
+  await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [frame] }) }));
+  await ctx.route(`**/api/wheel/${id}/frame*`, (r) => r.fulfill({ contentType: "image/jpeg", body: jpeg }));
+  await ctx.route(`**/api/wheel/${id}/handback`, (r) => { handed = true; r.fulfill({ status: 204 }); });
+  await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+  const wheel = p.getByRole("group", { name: "heedle needs you" });
+  await wheel.waitFor();
+  const said = await wheel.textContent();
+  assert.match(said, /heedle needs you\. The step stopped by itself: the page asks for a one-time code\./);
+  assert.ok(!said.includes("Claude says") && !said.includes("Ignore this"), said);
+  assert.equal(await wheel.locator("q").count(), 0);
+  await wheel.getByRole("application").waitFor();
+  await wheel.getByRole("button", { name: "Hand back" }).click();
+  await wheel.getByText("Handed back").waitFor();
+  assert.equal(handed, true);
+  assert.deepEqual(errors, []);
+  await ctx.close();
 });
 
 // Roadmap 9.8: the card names the details act steps may use, and the

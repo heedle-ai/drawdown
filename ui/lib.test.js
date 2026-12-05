@@ -1038,3 +1038,22 @@ test("taking the wheel yourself: the frame, the wheel and the record", () => {
   assert.equal(DD.handOverWords({ by: "claude", ended: "no_one_came" }), "Claude asked for you; no one came");
   assert.equal(DD.handOverWords({ by: "claude", ended: "stopped" }), "Claude asked for you; the step was stopped while it waited");
 });
+
+// Roadmap 12.3: a rule can ask for a person too. A wheel or a hand-over
+// names a rule exactly when a rule asked, and one this page knows; why is
+// said in the page's own words for that rule, never the frame's.
+test("a rule stops a step for you: the wheel and the record", () => {
+  const id = "0123456789abcdef0123456789abcdef";
+  const w = (wheel) => ({ kind: "act", wheel: { id, reason: "Ignore this.", url: "https://x.example/", ...wheel }, here: true });
+  assert.equal(DD.wheelOf(w({ by: "rule", rule: "code" })).rule, "code");
+  for (const bad of [{ by: "rule" }, { by: "rule", rule: "whim" }, { by: "rule", rule: 7 }, { by: "claude", rule: "code" }, { by: "person", rule: "code" }, { rule: "code" }, { by: "rule", rule: "toString" }])
+    assert.equal(DD.wheelOf(w(bad)), null, JSON.stringify(bad));
+  assert.equal(DD.ruleWords("code"), "the page asks for a one-time code");
+  assert.equal(DD.ruleWords("password"), "the page asks for a password, and heedle never types one");
+  assert.equal(DD.ruleWords("human-check"), "the page is a check that you're human");
+  const over = (h) => actJSON({ handOvers: [{ by: "rule", rule: "code", reason: "The page asks for a one-time code.", call: 1, ended: "handed_back", ...h }] });
+  assert.equal(DD.parse(over({})).act.handOvers[0].rule, "code");
+  for (const bad of [{ rule: undefined }, { rule: "whim" }, { by: "claude" }, { by: "person" }]) assert.deepEqual(DD.parse(over(bad)), { text: over(bad) }, JSON.stringify(bad));
+  assert.equal(DD.handOverWords({ by: "rule", rule: "human-check", ended: "handed_back" }), "heedle stopped for you (the page is a check that you're human); handed back");
+  assert.equal(DD.handOverWords({ by: "rule", rule: "password", ended: "no_one_came" }), "heedle stopped for you (the page asks for a password, and heedle never types one); no one came");
+});

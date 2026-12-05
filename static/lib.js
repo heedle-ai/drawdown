@@ -62,16 +62,26 @@ const DD = (() => {
     if (!opt(v.sentByYou, strs)) return null;
     // Roadmap 12.3: who asked for each hand-over, and how it ended, each
     // naming one of the step's calls (records before 12.3 have none).
-    if (!opt(v.handOvers, (hs) => objs(hs, (h) => HAND_BY.includes(h.by) && str(h.reason) && Object.hasOwn(HAND_ENDED, h.ended) &&
+    if (!opt(v.handOvers, (hs) => objs(hs, (h) => HAND_BY.includes(h.by) && ruleFits(h) && str(h.reason) && Object.hasOwn(HAND_ENDED, h.ended) &&
       Number.isInteger(h.call) && h.call >= 0 && h.call < v.calls.length))) return null;
     return v;
   }
-  const HAND_BY = ["claude", "person"];
+  const HAND_BY = ["claude", "person", "rule"];
+  // RULES are the fixed rules that stop a step for a person by itself
+  // (pirn's, roadmap 12.3), each in heedle's own words: the page shows
+  // these, never a reason a beat or a record carries for a rule.
+  const RULES = { password: "the page asks for a password, and heedle never types one", code: "the page asks for a one-time code", "human-check": "the page is a check that you're human" };
+  // ruleFits is whether x (a wheel or a hand-over) names a rule exactly
+  // when a rule asked for it, and one this page knows.
+  const ruleFits = (x) => (x.by === "rule" ? str(x.rule) && Object.hasOwn(RULES, x.rule) : x.rule === undefined);
+  // ruleWords is why a rule stopped a step, in words.
+  const ruleWords = (rule) => RULES[rule];
   const HAND_ENDED = { handed_back: "handed back", no_one_came: "no one came", stopped: "the step was stopped while it waited" };
   // handOverWords says, in words, who asked for a hand-over and how it
   // ended (roadmap 12.3).
   function handOverWords(h) {
     if (h.by === "person") return "you took the wheel; " + (h.ended === "no_one_came" ? "not handed back in time, so Claude carried on" : HAND_ENDED[h.ended]);
+    if (h.by === "rule") return `heedle stopped for you (${RULES[h.rule]}); ${HAND_ENDED[h.ended]}`;
     return "Claude asked for you; " + HAND_ENDED[h.ended];
   }
   const isReplay = (r) => r && typeof r === "object" && num(r.steps) && num(r.replayed) && opt(r.from, str) && opt(r.record, str) && opt(r.handedOver, bool) && opt(r.at, num) && opt(r.why, str);
@@ -888,12 +898,13 @@ const DD = (() => {
   // wheel (roadmap 9.10), with whether this UI can drive it and the page's
   // size; else null. Its `by` says who asked (roadmap 12.3): Claude
   // ("claude", or nothing in a frame from before 12.3) or the person
-  // themselves ("person"); any other asker isn't one this page knows.
-  const WHEEL_BY = ["claude", "person"];
+  // themselves ("person"), or a rule ("rule", with which: one of RULES);
+  // any other asker isn't one this page knows.
+  const WHEEL_BY = ["claude", "person", "rule"];
   function wheelOf(f) {
     const w = f && f.kind === "act" && f.wheel;
     if (!w || typeof w !== "object" || !str(w.id) || !/^[0-9a-f]{32}$/.test(w.id) || !str(w.reason) || !opt(w.node, str) || !str(w.url) ||
-      !opt(w.by, (b) => WHEEL_BY.includes(b))) return null;
+      !opt(w.by, (b) => WHEEL_BY.includes(b)) || !ruleFits(w)) return null;
     const vp = Array.isArray(f.viewport) && f.viewport.length === 2 && f.viewport.every((n) => num(n) && n > 0) ? f.viewport : [1280, 800];
     return { ...w, here: f.here === true, viewport: vp };
   }
@@ -1334,6 +1345,6 @@ const DD = (() => {
     return `https://github.com/${m[1]}/${m[2]}/tree/${b}/skills/${name}`;
   }
 
-  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint, takeOf, handOverWords };
+  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint, takeOf, handOverWords, ruleWords };
 })();
 if (typeof module !== "undefined") module.exports = DD;
