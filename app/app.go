@@ -212,6 +212,9 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 			}
 			return loom.CheckReady(ctx, p, lib, loom.Worker{Connectors: cs, Keys: agent.Vault, Agents: agent.Image != "", Browsers: *browserImage != "", BrowserAgents: *browserAgentImage != ""})
 		}, MemoryFile: *memoryFile}
+		// A proposal says what it may use and take, from this worker's
+		// records, model and prices, and Temporal's times (roadmap 12.5).
+		writer.Estimate = loom.Estimator{Records: s, Times: loom.TemporalTimes{Client: c}, Model: *askModel, PricesFile: *pricesFile}.Estimate
 		loom.RegisterWriter(w, writer)
 		loom.RegisterAsk(w, writer)
 		shipment.RegisterCommands(w, *sources)
@@ -240,6 +243,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		ConnectorsFile: *connectorsFile,
 		MemoryFile:     *memoryFile,
 		PricesFile:     *pricesFile,
+		Model:          *askModel,
 		StoreDir:       s.Dir(),
 		Secrets:        vault,
 		StepKeys:       stepKeys,

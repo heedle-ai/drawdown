@@ -2105,6 +2105,7 @@ function ProposalCard({ p, history, latest }) {
           </li>`)}
         </ul>`}
         <${ActNote} hosts=${p.actHosts} freely=${p.actSendsFreely} uses=${p.actUses} />
+        <${Estimate} program=${p.program} history=${history} />
         ${!ready ? html`<p><button class="link-btn" onClick=${check}>Check whether it can run</button></p>`
           : !ready.ready && html`<p><button class="link-btn" onClick=${check}>Check again</button></p>`}
         ${shape && html`<${CompositionGraph} plan=${shape.plan} shape=${shape.shape} />`}
@@ -2221,6 +2222,7 @@ function NewRun({ info, history: ref }) {
     <div class="panel">
       <${ProgramEditor} value=${program} onChange=${setProgram} handle=${editor} placeholder='(pipe (par (echo "a") (echo "b")) echo)' />
       <${ActNote} hosts=${actHosts} freely=${actSendsFreely} uses=${actUses} />
+      ${plan && html`<${Estimate} program=${program} history=${ref} />`}
       <div class="row">
         <button class="primary" disabled=${!plan || busy} onClick=${run}>${busy ? "Starting…" : "Run"}</button>
         <button disabled=${!plan || busy} onClick=${() => setScheduling((x) => !x)} aria-expanded=${scheduling}>Schedule…</button>
@@ -2995,6 +2997,39 @@ function ProposalCost({ usage }) {
   const models = Object.keys(by).sort();
   if (models.length === 0) return null;
   return html`<p class="muted proposal-cost">Proposing this used ${models.map((m, i) => html`${i ? "; " : ""}${DD.count(by[m].input)} input and ${DD.count(by[m].output)} output tokens of <span class="mono">${m}</span>`)}.</p>`;
+}
+
+// Estimate says, before a program runs, what it may use of Claude and how
+// long it may take (roadmap 12.5): "at most", from its steps' own limits,
+// and "usually", from its last recorded runs on this history. It asks once
+// the program has stopped changing, and shows only an answer it
+// understands; every dollar figure says "at most" or "est.".
+function Estimate({ program, history }) {
+  const [est, setEst] = useState(null);
+  useEffect(() => {
+    setEst(null);
+    if (!program || !program.trim()) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      const r = await api("/api/estimate", { program, ref: history });
+      if (live) setEst(r.ok ? DD.asEstimate(r.data) : null);
+    }, 400);
+    return () => { live = false; clearTimeout(t); };
+  }, [program, history]);
+  if (!est) return null;
+  const steps = DD.estimateSteps(est);
+  return html`
+    <div class="estimate" role="group" aria-label="What it may use, before it runs">
+      ${DD.estimateLines(est).map((l) => html`<p key=${l.k} class="muted"><strong>${l.k}</strong> ${l.text}${l.note && html` ${l.note}`}</p>`)}
+      ${steps.length > 0 && html`<details><summary class="muted">Usually, step by step</summary>
+        <table class="list costs">
+          <thead><tr><th>Step</th><th>Tokens</th><th class="num">Estimate</th><th class="num">Time</th></tr></thead>
+          <tbody>${steps.map((s) => html`<tr key=${s.node}><td><span class="mono">${s.node}</span> <span class="muted">${s.kind}${s.replayed && ` · ${s.replayed}`}</span></td>
+            <td>${s.tokens}</td><td class="num">${s.usd}</td><td class="num">${s.time}</td></tr>`)}</tbody>
+        </table></details>`}
+      ${est.atMost.requests > 0 && html`<p class="muted">${priceNote(est.atMost.asOf, est.atMost.source, est.atMost.yours ? [est.atMost.model] : [])}</p>`}
+      ${est.pricesError && html`<p class="error">${est.pricesError}</p>`}
+    </div>`;
 }
 
 // KIND_LABELS name the kinds of call the usage ledger adds (roadmap 10.4.1).

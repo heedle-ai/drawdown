@@ -665,7 +665,7 @@ func TestServeForBrowser(t *testing.T) {
 		loom.LedgerEntry{Kind: loom.LedgerAttempt, At: now, Workflow: "loom-browser/plan", Run: "p", Activity: "1", Node: "n0", Step: "agent", Attempt: 1, Failed: true, Calls: []pirn.Call{{Model: "claude-sonnet-5-5", Input: 18000, Output: 1200}}},
 		loom.LedgerEntry{Kind: loom.LedgerAttempt, At: now, Workflow: "loom-browser/plan", Run: "p", Activity: "2", Node: "n0", Step: "agent", Attempt: 2, Failed: true, Calls: []pirn.Call{{Model: "claude-sonnet-5-5", Input: 21000, Output: 1500}}},
 	)
-	s := &http.Server{Addr: addr, Handler: ui.Handler()}
+	s := &http.Server{Addr: addr, Handler: browserHandler(w, ui.Handler())}
 	go s.ListenAndServe()
 	defer s.Close()
 	os.WriteFile(os.Getenv("DRAWDOWN_BROWSER_SOURCES"), []byte(w.sources), 0o644)

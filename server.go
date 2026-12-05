@@ -176,6 +176,10 @@ type Server struct {
 	// PricesFile is your prices file, if any (loom.ReadPrices): costs are
 	// estimated with it (roadmap 10.4).
 	PricesFile string
+	// Model is the model the worker's Claude steps ask (pirn's default if
+	// empty): what a program can use at most is priced for it (roadmap
+	// 12.5).
+	Model string
 	// StoreDir is the store's folder, for the command a skill's Share
 	// panel shows (roadmap 10.6); shown only to this machine.
 	StoreDir string
@@ -244,6 +248,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/write", s.writeProgram)
 	mux.HandleFunc("POST /api/ask", s.ask)
 	mux.HandleFunc("POST /api/ready", s.ready)
+	mux.HandleFunc("POST /api/estimate", s.estimate)
 	mux.HandleFunc("POST /api/skills/create", s.createSkill)
 	mux.HandleFunc("POST /api/skills/import", s.importSkill)
 	mux.HandleFunc("POST /api/skills/catalog", s.catalog)

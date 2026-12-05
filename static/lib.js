@@ -1309,4 +1309,85 @@ const DD = (() => {
 
   return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint };
 })();
+
+// === Know before you run (roadmap 12.5) =====================================
+// What a program may use of Claude before it runs (/api/estimate). Added to
+// DD here, in one place. Every dollar figure these give says "at most" or
+// "est."; a figure the server didn't give (null: no price) is never made up.
+Object.assign(DD, (() => {
+  const str = (v) => typeof v === "string";
+  const num = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const opt = (v, ok) => v === undefined || ok(v);
+  const usdOrNull = (v) => v === null || num(v);
+  const tokens = (t) => !!t && typeof t === "object" && num(t.input) && num(t.output);
+  const list = (v, ok) => Array.isArray(v) && v.every((x) => x && typeof x === "object" && ok(x));
+  const plural = (n, one, many) => (n === 1 ? `1 ${one}` : `${DD.count(n)} ${many}`);
+  // A bound rounds up to the cent, never under.
+  const atMost = (x) => `$${(Math.ceil(x * 100 - 1e-9) / 100).toFixed(2)}`;
+  const day = (t) => t.slice(0, 10);
+
+  // asEstimate is /api/estimate's answer, if well formed; else null.
+  function asEstimate(v) {
+    if (!v || typeof v !== "object" || !opt(v.problem, str) || !opt(v.pricesError, str)) return null;
+    const m = v.atMost;
+    if (!m || typeof m !== "object" || !str(m.model) || !m.model || !num(m.requests) || !num(m.outputTokens) || !usdOrNull(m.outputUSD) ||
+      !opt(m.why, str) || !str(m.asOf) || !str(m.source) || (m.source !== "" && !/^https:\/\//.test(m.source)) || !opt(m.yours, (y) => typeof y === "boolean")) return null;
+    if (!list(m.steps, (s) => str(s.node) && str(s.kind) && num(s.attempts) && num(s.turns) && num(s.requests) && num(s.outputTokens))) return null;
+    // A figure needs a reason when it's missing, unless nothing asks Claude.
+    if (m.outputUSD === null && !m.why) return null;
+    const u = v.usually;
+    if (u === undefined || u === null) return { atMost: m, usually: null, problem: v.problem || "", pricesError: v.pricesError || "" };
+    if (typeof u !== "object" || !num(u.runs) || u.runs < 1 || !num(u.counted) || !str(u.from) || !str(u.to) || !(u.tokens === null || tokens(u.tokens)) ||
+      !usdOrNull(u.usd) || !opt(u.why, str) || !num(u.replayed) || !opt(u.noTime, str)) return null;
+    if (!list(u.steps, (s) => str(s.node) && opt(s.kind, str) && opt(s.tokens, tokens) && opt(s.usd, num) && opt(s.replayed, num) && opt(s.ms, num))) return null;
+    const t = u.time;
+    if (!(t === null || (t && typeof t === "object" && num(t.runs) && num(t.ms) && Array.isArray(t.path) && t.path.every(str)))) return null;
+    if ((u.usd === null && !u.why) || (t === null && !u.noTime)) return null;
+    return { atMost: m, usually: u, problem: v.problem || "", pricesError: v.pricesError || "" };
+  }
+
+  // estimateLines says an estimate in words: {k, text, note} a line, "At
+  // most" from the steps' own limits, then "Usually" from the program's
+  // last recorded runs.
+  function estimateLines(e) {
+    const out = [];
+    const m = e.atMost;
+    if (m.requests === 0) out.push({ k: "At most", text: m.why ? `No limit: ${m.why}.` : "Nothing: it asks Claude nothing." });
+    else {
+      const can = `${plural(m.requests, "request", "requests")} to Claude, which can write ${DD.count(m.outputTokens)} tokens`;
+      out.push({ k: "At most", text: m.outputUSD === null ? `${can}. No dollar figure: ${m.why}.`
+        : `${can}: at most ${atMost(m.outputUSD)} of ${m.model} output${m.yours ? " (your price)" : ""}.`,
+        note: "What Claude reads has no limit of the program's, so this is not a limit on the whole cost." });
+    }
+    const u = e.usually;
+    if (!u) {
+      out.push({ k: "Usually", text: e.problem ? `Can't be read: ${e.problem}` : "Nothing to go on yet: no run of this program is recorded on this history." });
+      return out;
+    }
+    const of = `the median of its last ${plural(u.runs, "run", "runs")}, ${day(u.from) === day(u.to) ? `on ${day(u.to)}` : `${day(u.from)} to ${day(u.to)}`}`;
+    const used = u.tokens ? `${DD.count(u.tokens.input)} tokens in and ${DD.count(u.tokens.output)} out` : "";
+    out.push({ k: "Usually", text: !u.tokens ? `No figures: ${u.why}.` : u.usd === null ? `${used}; no estimate: ${u.why}.` : `${used}, ${DD.usd(u.usd)} est. a run.`,
+      note: `This is ${of}.${u.tokens && u.runs > u.counted ? ` ${plural(u.runs - u.counted, "run", "runs")} left out: a step with no counts.` : ""}${
+        u.replayed ? ` In ${plural(u.replayed, "run", "runs")} an act step replayed its form without Claude.` : ""}` });
+    out.push(u.time ? { k: "It takes", text: `about ${DD.dur(u.time.ms)} (est.):`,
+      note: `its long pole, ${u.time.path.join(" then ")}, at each step's median time, from the ${plural(u.time.runs, "run", "runs")} Temporal still has.` }
+      : { k: "It takes", text: "no time to give.", note: `${u.noTime[0].toUpperCase()}${u.noTime.slice(1)}.` });
+    return out;
+  }
+
+  // estimateSteps is "usually" step by step: a row for each step that
+  // asks Claude or has a time, with its median tokens, estimate and time.
+  function estimateSteps(e) {
+    if (!e.usually) return [];
+    return e.usually.steps.filter((s) => s.kind || s.ms !== undefined).map((s) => ({
+      node: s.node, kind: s.kind || "",
+      tokens: !s.kind ? "" : s.tokens ? `${DD.count(s.tokens.input)} in, ${DD.count(s.tokens.output)} out` : "no counts",
+      usd: !s.kind || !s.tokens ? "" : s.usd === undefined ? "no estimate" : `${DD.usd(s.usd)} est.`,
+      time: s.ms === undefined ? "" : DD.dur(s.ms),
+      replayed: s.replayed ? `replayed in ${s.replayed}` : "",
+    }));
+  }
+
+  return { asEstimate, estimateLines, estimateSteps };
+})());
 if (typeof module !== "undefined") module.exports = DD;
