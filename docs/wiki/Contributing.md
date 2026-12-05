@@ -41,6 +41,7 @@ The top bar's check (CI's `topbar` step) opens the page in Chromium, so it needs
 npm install --no-save --no-audit --no-fund --prefix ~/.cache/drawdown-playwright playwright@1.63.0
 ~/.cache/drawdown-playwright/node_modules/.bin/playwright install chromium
 NODE_PATH=~/.cache/drawdown-playwright/node_modules node ui/topbar.check.js
+NODE_PATH=~/.cache/drawdown-playwright/node_modules node ui/palette.check.js
 ```
 
 Give it a directory (`node ui/topbar.check.js shots`) to save its screenshots: the home page and a review, at 375 and 1280 px, light and dark.

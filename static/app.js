@@ -3125,6 +3125,93 @@ function TopBar({ section, at, temporalUI }) {
   <a class="temporal" href=${temporalUI} target="_blank" rel="noopener">Temporal<span aria-hidden="true"> ↗</span><span class="sr"> (opens in a new tab)</span></a><//>`;
 }
 
+// === Find anything: the palette (roadmap 12.4) ==============================
+
+// Marked draws text with the characters a search matched marked: every
+// piece is text, never HTML.
+const Marked = ({ text, marks }) => DD.marked(text, marks).map((p, i) => (p.hit ? html`<mark key=${i}>${p.text}</mark>` : html`<${React.Fragment} key=${i}>${p.text}<//>`));
+
+// Palette is the box "/" opens: it finds runs, programs, skills,
+// schedules, connectors and memories as you type (GET /api/search, ranked
+// by the server), in the history shown. The arrows choose, Enter opens,
+// Esc closes. An answer to an earlier query is dropped.
+function Palette({ history }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [found, setFound] = useState(null);
+  const [at, setAt] = useState(0);
+  const seq = useRef(0);
+  const back = useRef(null);
+  const input = useRef(null);
+  const close = () => { setOpen(false); const b = back.current; back.current = null; if (b && b.focus) b.focus(); };
+  useEffect(() => {
+    if (open) return;
+    const key = (e) => {
+      const t = e.target;
+      const typing = !!(t && t.closest && t.closest("input, textarea, select, [contenteditable], [role='application'], [aria-modal='true']"));
+      if (!DD.opensPalette(e, typing)) return;
+      e.preventDefault();
+      back.current = document.activeElement;
+      setText(""); setFound(null); setAt(0); setOpen(true);
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const gone = () => close();
+    addEventListener("hashchange", gone);
+    input.current && input.current.focus();
+    return () => removeEventListener("hashchange", gone);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const mine = ++seq.current, q = text.trim();
+    if (!q) { setFound(null); return; }
+    const timer = setTimeout(async () => {
+      const r = await api(`/api/search?q=${encodeURIComponent(q)}&ref=${encodeURIComponent(history)}`);
+      if (mine !== seq.current) return;
+      const v = r.ok ? DD.asSearch(r.data) : null;
+      setFound(v || { error: (r.data && typeof r.data.error === "string" && r.data.error) || "The search's answer wasn't understood." });
+      setAt(0);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [open, text, history]);
+  if (!open) return null;
+  const results = (found && found.results) || [];
+  const choose = (r) => { const href = DD.searchHref(r.route); if (location.hash === href) close(); else location.hash = href; };
+  const key = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (results[at]) choose(results[at]); }
+    else if (e.key === "Tab") e.preventDefault(); // the box is the only stop while it's open
+    else if (["ArrowDown", "ArrowUp"].includes(e.key) || ((e.key === "Home" || e.key === "End") && e.ctrlKey)) { e.preventDefault(); setAt(DD.paletteMove(at, results.length, e.key)); }
+  };
+  const q = text.trim();
+  return html`
+    <div class="palette-veil" onMouseDown=${(e) => { if (e.target === e.currentTarget) close(); }}>
+      <div class="palette" role="dialog" aria-modal="true" aria-label="Find anything">
+        <input ref=${input} type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list"
+          aria-activedescendant=${results[at] ? "palette-" + at : undefined} aria-label="Find runs, programs, skills, schedules, connectors and memories"
+          placeholder="Find runs, programs, skills, schedules, connectors, memories" maxLength="200" autoComplete="off" spellCheck="false"
+          value=${text} onChange=${(e) => setText(e.target.value)} onKeyDown=${key} />
+        <ul id="palette-list" role="listbox" aria-label="Results">
+          ${results.map((r, i) => html`
+            <li key=${i} id=${"palette-" + i} role="option" aria-selected=${i === at ? "true" : "false"} onMouseMove=${() => setAt(i)} onClick=${() => choose(r)}
+              ref=${i === at ? (el) => el && el.scrollIntoView({ block: "nearest" }) : undefined}>
+              <span><${Pill} cls=${"k-" + DD.SEARCH_KINDS[r.kind].dye}>${DD.SEARCH_KINDS[r.kind].label}<//></span>
+              <span class=${"title" + (r.kind === "program" || (r.kind === "run" && !r.said) ? " mono" : "")}>${r.said && html`<span class="muted">${r.step ? r.step + " said: " : "its program: "}</span>`}<${Marked} text=${r.title} marks=${r.marks} /></span>
+              <span class="muted">${ago(r.at)}</span>
+              ${r.detail && html`<span class="detail muted"><${Marked} text=${r.detail} marks=${r.detailMarks} /></span>`}
+            </li>`)}
+        </ul>
+        ${found && found.error && html`<p class="palette-note error" role="alert">${found.error}</p>`}
+        ${found && !found.error && results.length === 0 && html`<p class="palette-note muted" role="status">Nothing found for “${found.query}”.</p>`}
+        ${!q && html`<p class="palette-note muted">Type to find. ↑ and ↓ choose, Enter opens, Esc closes.</p>`}
+        ${found && (found.stopped || []).map((s, i) => html`<p class="palette-note muted" key=${i}>${s}</p>`)}
+      </div>
+    </div>`;
+}
+
 function App() {
   const route = useRoute();
   // What to show, which section of the top bar it's in, and whether the
@@ -3208,6 +3295,7 @@ function App() {
     </header>
     <main><${ErrorBoundary} route=${route.join("/")}>${body}<//></main>
     <${TipLayer} tip=${tip} />
+    <${Palette} history=${current} />
     <//><//>`;
 }
 

@@ -213,6 +213,9 @@ type Server struct {
 
 	programs sync.Map // tree ID -> program text; trees never change
 
+	// finding is what searches keep between them (search.go; roadmap 12.4).
+	finding searchState
+
 	connectorsMu sync.Mutex // one change to the connectors file at a time
 	signInsMu    sync.Mutex
 	signIns      map[string]signIn // sign-ins waiting, by state
@@ -277,6 +280,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/connectors/remove", s.addConnector)
 	mux.HandleFunc("POST /api/connectors/connect", s.connectConnector)
 	mux.HandleFunc("GET /oauth/callback", s.oauthCallback)
+	mux.HandleFunc("GET /api/search", s.search) // find anything (roadmap 12.4): search.go
 	mux.HandleFunc("GET /api/system", s.system)
 	mux.HandleFunc("POST /api/system/stop", s.systemStop)
 	mux.HandleFunc("POST /api/system/prune", s.systemPrune)
