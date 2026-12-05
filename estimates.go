@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
 	"time"
 
 	"go.temporal.io/api/serviceerror"
@@ -12,9 +13,11 @@ import (
 )
 
 // Know before you run (roadmap 12.5): what a program may use of Claude
-// and how long it may take, said before it runs. drawdown only reads:
-// loom's Estimator over the store's records, with the worker's model and
-// prices, and Temporal's own history for times.
+// and how long it may take, said before it runs, and where each budgeted
+// schedule's month is heading. drawdown only reads: loom's Estimator and
+// Forecasts over the store's records and usage ledger, with the worker's
+// model and prices, and Temporal's own history for times. Nothing here
+// changes what a budget does.
 
 // estimateRequest asks what a program may use, on the history it would
 // be recorded on.
@@ -78,4 +81,24 @@ func (rt runTimes) StepTimes(ctx context.Context, workflowID, runID string) (map
 		took[st.Node] = st.Closed.Sub(st.Scheduled)
 	}
 	return took, len(took) > 0, nil
+}
+
+// forecasts is where each budgeted schedule's month is heading at now
+// (loom.Forecasts), for the Costs page. Schedules and budgets are
+// Temporal's: if it can't be asked, or the store can't be read, there
+// are none and problem says why; the page's costs still answer.
+func (s *Server) forecasts(ctx context.Context, now time.Time) (out []loom.Forecast, problem string) {
+	tctx, cancel := context.WithTimeout(ctx, temporalTimeout)
+	defer cancel()
+	ss, err := s.Temporal.Schedules(tctx)
+	if err != nil {
+		return []loom.Forecast{}, "where the month is heading: Temporal can't be asked for the schedules: " + err.Error()
+	}
+	prices, _ := loom.ReadPrices(s.PricesFile) // a file that can't be used is said by the page's pricesError
+	sort.Slice(ss, func(i, j int) bool { return ss[i].Name < ss[j].Name })
+	fs, err := loom.Forecasts(ctx, s.Store, ss, prices, now)
+	if err != nil {
+		return []loom.Forecast{}, "where the month is heading: " + err.Error()
+	}
+	return fs, ""
 }

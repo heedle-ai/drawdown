@@ -955,6 +955,31 @@ test("an estimate says at most and usually, each dollar figure marked (roadmap 1
   }
 });
 
+test("a forecast says where a schedule's month is heading, as an estimate (roadmap 12.5)", () => {
+  const f = { schedule: "news", month: "2026-12", zone: "Europe/Lisbon", budget: 0.5, spent: 0.09, runs: 3, perRun: 0.03, due: 20, projected: 0.69, over: true };
+  assert.deepEqual(DD.asForecasts([f]), [f]);
+  assert.deepEqual(DD.forecastWords(f), { spent: "$0.09 est. so far", runs: "3 runs recorded", budget: "$0.50", over: true,
+    heading: "20 runs still due; at this month's median of $0.03 est. a run, the month would end near $0.69 est.", verdict: "Over its $0.50 budget: it pauses when it gets there." });
+  assert.equal(DD.forecastWords({ ...f, due: 1, projected: 0.12, over: false }).heading, "1 run still due; at this month's median of $0.03 est. a run, the month would end near $0.12 est.");
+  assert.equal(DD.forecastWords({ ...f, due: 1, projected: 0.12, over: false }).verdict, "Within its $0.50 budget.");
+  assert.equal(DD.forecastWords({ ...f, due: 0, projected: 0.09, over: false }).heading, "No run still due this month.");
+  assert.equal(DD.forecastWords({ ...f, due: 0, paused: true, projected: 0.09, over: false }).heading, "Paused, so no run is due.");
+  // At its budget already: said as that, not as heading there.
+  assert.equal(DD.forecastWords({ ...f, spent: 0.52, projected: 1.12 }).verdict, "It has reached its $0.50 budget: its next run pauses it.");
+  assert.equal(DD.forecastWords({ ...f, spent: 0.52, due: 0, paused: true, projected: 0.52 }).verdict, "It has reached its $0.50 budget.");
+  // What the budget counts as a bound is shown as one, rounded up; no projection says why.
+  const bounded = { ...f, spent: 0.101, spentAtMost: true, perRun: null, due: 0, projected: null, over: false, why: "2 of its steps this month can only be bounded, so there is no estimate to project" };
+  assert.deepEqual(DD.forecastWords(bounded), { spent: "at most $0.11 est. so far", runs: "3 runs recorded", budget: "$0.50", over: false,
+    heading: "No projection: 2 of its steps this month can only be bounded, so there is no estimate to project.", verdict: "" });
+  assert.equal(DD.forecastWords({ ...f, spent: null, perRun: null, due: 0, projected: null, over: false, why: "1 of its steps this month have no estimate (step n0: no price for claude-mythos-5-1)" }).spent, "no estimate so far");
+  for (const w of [f, { ...f, due: 1, projected: 0.12, over: false }, bounded].map((x) => DD.forecastWords(x)))
+    for (const s of [w.spent, w.heading]) for (const m of s.matchAll(/\$[0-9.]+/g)) assert.match(s.slice(Math.max(0, m.index - 12), m.index + m[0].length + 6), /at most|est\./, s);
+  assert.deepEqual(DD.asForecasts([]), []);
+  for (const bad of [undefined, null, {}, [{ ...f, projected: null }], [{ ...f, projected: null, over: true, why: "x" }], [{ ...f, spent: "0.09" }], [{ ...f, schedule: "Not A Name" }], [{ ...f, month: "December" }], [{ ...f, over: "yes" }]]) {
+    assert.equal(DD.asForecasts(bad), null, JSON.stringify(bad));
+  }
+});
+
 test("a skill's Share panel gives a command that pastes safely, and only a GitHub folder link", () => {
   assert.equal(DD.publishCommand("trip-planner", "~/src/my-skills", "/home/ada/.heedle/store.git"),
     "heedle skills publish trip-planner -repo ~/src/my-skills -store /home/ada/.heedle/store.git");

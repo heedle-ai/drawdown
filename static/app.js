@@ -3045,6 +3045,8 @@ function CostsPage() {
   const v = DD.asCosts(data.data);
   if (!v) return html`<p class="error">The costs weren't understood.</p>`;
   const [now, ...before] = v.months;
+  // Where each budgeted schedule's month is heading (roadmap 12.5).
+  const heading = DD.asForecasts(v.forecasts) || [];
   return html`
     <h2>Costs</h2>
     <p class="lede">Every call to Claude, by month in ${v.zone}: what runs' records say, and from the usage ledger what no record holds (the front door's asks, attempts that failed and were tried again, runs that failed). ${priceNote(v.asOf, v.source, v.yours)} A model with no price shows its tokens only.</p>
@@ -3060,6 +3062,14 @@ function CostsPage() {
       </table>`}
       ${now.replayed > 0 && html`<p class="muted replayed-note">${now.replayed} act step${now.replayed === 1 ? "" : "s"} replayed an earlier run without asking Claude: no tokens, so ${now.replayed === 1 ? "it isn't" : "they aren't"} counted by model.</p>`}
     </div>
+    ${heading.length > 0 && html`<h3>Where the month is heading</h3>
+    <div class="panel costs heading">
+      ${heading.map((f) => { const w = DD.forecastWords(f); return html`<div class="forecast" key=${f.schedule}>
+        <p><a class="mono" href="#/schedules">${f.schedule}</a> <strong>${w.spent}</strong> <span class="muted">in ${monthName(f.month)} (${f.zone}), ${w.runs}; budget ${w.budget} a month</span></p>
+        <p class=${w.over ? "error" : "muted"}>${w.heading} ${w.verdict}</p></div>`; })}
+      <p class="muted">For each schedule with a budget, in its own time zone: what it has used this month, as its budget counts it; the runs still due, by its own times; and the month's end if each costs this month's median run. An estimate, and it decides nothing: the budget is still checked before every run, on what was used.</p>
+    </div>`}
+    ${typeof v.forecastError === "string" && v.forecastError && html`<p class="muted">${v.forecastError}</p>`}
     <h3>Calls no record holds</h3>
     <div class="panel costs extras">
       <table class="list costs">

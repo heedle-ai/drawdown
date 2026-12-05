@@ -3,6 +3,7 @@ package drawdown_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -240,4 +241,102 @@ func TestInv_TheUIsWorkerEstimates(t *testing.T) {
 			t.Errorf("app.go doesn't say %q", want)
 		}
 	}
+}
+
+// TestInv_CostsPageSaysWhereTheMonthIsHeading: the Costs page's answer
+// has, for each schedule with a budget, where its month is heading: what
+// it has used this month, its runs recorded and still due, this month's
+// median run and the month's projected end, over or within the budget;
+// a schedule whose month has a step with no price has no spend and no
+// projection (null, never 0), saying why. A schedule with no budget
+// isn't listed, a past month has no forecasts, and with Temporal
+// unreachable the page still answers, saying why there are none. Asking
+// pauses nothing and writes nothing. (Roadmap 12.5.)
+func TestInv_CostsPageSaysWhereTheMonthIsHeading(t *testing.T) {
+	w := newWorldWith(t, newWorld(t), "")
+	w.fake.realTime = true
+	ctx := context.Background()
+	for name, budget := range map[string]float64{"news": 5, "pricey": 0.02, "free": 0, "odd": 1} {
+		if code, _, raw := w.call("POST", "/api/schedules", map[string]string{"name": name, "program": `(ask "What's new in Lisbon this week? ` + name + `")`, "cron": "0 9 * * *", "timeZone": "Europe/Lisbon"}); code != 201 {
+			t.Fatalf("%s: %d %s", name, code, raw)
+		}
+		if budget > 0 {
+			if code, _, raw := w.call("POST", "/api/schedules/"+name+"/budget", map[string]any{"usd": budget}); code != 200 {
+				t.Fatalf("%s: %d %s", name, code, raw)
+			}
+		}
+	}
+	for _, name := range []string{"news", "news", "pricey", "free"} {
+		if code, _, raw := w.call("POST", "/api/schedules/"+name+"/run", map[string]any{}); code != 200 {
+			t.Fatalf("run %s: %d %s", name, code, raw)
+		}
+	}
+	// odd's run this month used a model with no price.
+	w.claudeRun(`(ask "odd")`, map[string]any{"n0": pirn.Answer{Pirn: 1, Model: "claude-mythos-5-1", Text: "x", InputTokens: 9000, OutputTokens: 700}}, time.Now().UTC(), "odd")
+	refs := fmt.Sprint(must(w.store.Refs(ctx, "refs/")))
+	code, m, raw := w.call("GET", "/api/costs?tz=Europe/Lisbon", nil)
+	if code != 200 {
+		t.Fatalf("%d %s", code, raw)
+	}
+	var got struct {
+		Forecasts     []loom.Forecast
+		ForecastError string
+	}
+	b, _ := json.Marshal(m)
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Forecasts) != 3 || got.ForecastError != "" || got.Forecasts[0].Schedule != "news" || got.Forecasts[1].Schedule != "odd" || got.Forecasts[2].Schedule != "pricey" {
+		t.Fatalf("forecasts %s", raw)
+	}
+	lisbon, _ := time.LoadLocation("Europe/Lisbon")
+	_, end := loom.MonthOf(time.Now(), lisbon)
+	due := must(loom.RunsDue(loom.ScheduleSpec{Cron: "0 9 * * *", TimeZone: "Europe/Lisbon"}, nil, time.Now(), end))
+	news := got.Forecasts[0]
+	if news.Runs != 2 || news.Spent == nil || *news.Spent <= 0 || news.PerRun == nil || math.Abs(*news.PerRun-*news.Spent/2) > 1e-9 || news.Zone != "Europe/Lisbon" || news.Budget != 5 ||
+		news.Due < due-1 || news.Due > due || news.Projected == nil || math.Abs(*news.Projected-(*news.Spent+float64(news.Due)**news.PerRun)) > 1e-9 || news.Over {
+		t.Errorf("news %s (about %d runs due)", jsonOf(news), due)
+	}
+	// One run of a cent or so against a 2 cent budget: over as soon as another is due.
+	if pricey := got.Forecasts[2]; pricey.Runs != 1 || pricey.Projected == nil || pricey.Over != (*pricey.Projected >= 0.02) || (pricey.Due > 0) != pricey.Over {
+		t.Errorf("pricey %s", jsonOf(pricey))
+	}
+	if odd := got.Forecasts[1]; odd.Spent != nil || odd.Projected != nil || odd.Over || !strings.Contains(odd.Why, "no price for claude-mythos-5-1") || !strings.Contains(raw, `"spent":null`) {
+		t.Errorf("odd %s", jsonOf(odd))
+	}
+	// Nothing was paused or written by asking.
+	if after := fmt.Sprint(must(w.store.Refs(ctx, "refs/"))); after != refs {
+		t.Errorf("the Costs page changed the store")
+	}
+	for _, sc := range must(w.fake.Schedules(ctx)) {
+		if sc.Paused {
+			t.Errorf("%s was paused by a forecast: %s", sc.Name, sc.Note)
+		}
+	}
+	// A past month is going nowhere.
+	past := time.Now().AddDate(0, -2, 0).Format("2006-01")
+	if code, m, raw := w.call("GET", "/api/costs?month="+past, nil); code != 200 || m["forecasts"] != nil {
+		t.Errorf("a past month: %d %s", code, raw)
+	}
+	// Temporal unreachable: the costs still answer, and say why there are no forecasts.
+	s := &drawdown.Server{Skills: &treadle.Library{Store: w.store}, Commands: claudeCommands, Store: w.store, Ref: loom.DefaultRef, Registry: claudeCommands(), Temporal: noSchedules{w.fake}}
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	down := &world{t: t, srv: srv, fake: w.fake, sources: w.sources, store: w.store}
+	code, m, raw = down.call("GET", "/api/costs", nil)
+	if fs, _ := m["forecasts"].([]any); code != 200 || len(fs) != 0 || m["months"] == nil || !strings.Contains(fmt.Sprint(m["forecastError"]), "Temporal can't be asked for the schedules: connection refused") {
+		t.Errorf("Temporal down: %d %s", code, raw)
+	}
+}
+
+// noSchedules is a Temporal that can't be asked for its schedules.
+type noSchedules struct{ drawdown.Temporal }
+
+func (noSchedules) Schedules(context.Context) ([]loom.Schedule, error) {
+	return nil, errors.New("connection refused")
+}
+
+func jsonOf(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

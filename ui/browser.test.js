@@ -747,6 +747,42 @@ test("a schedule's budget is set on its page, and pauses it before its second ru
 
 // === Share a skill (roadmap 10.6) ===========================================
 
+// Roadmap 12.5: the Costs page says where each schedule with a budget is
+// heading this month: what it has used, the runs still due by its own
+// times, and the month's end at this month's median run; as an estimate
+// that decides nothing.
+test("the Costs page says where a budgeted schedule's month is heading", async () => {
+  for (const name of ["tiles-daily", "tiles-resting"]) {
+    const made = await post("/api/schedules", { name, program: `(ask "Which tile museums are open today? ${name}")`, cron: "0 9 * * *", timeZone: "Europe/Lisbon" });
+    assert.equal(made.name, name);
+    await post(`/api/schedules/${name}/budget`, { usd: 0.05 });
+    for (let i = 0; i < 2; i++) await post(`/api/schedules/${name}/run`, {});
+  }
+  await post("/api/schedules/tiles-resting/pause", {});
+  const f = (await (await fetch(BASE + "/api/costs")).json()).forecasts.find((x) => x.schedule === "tiles-daily");
+  assert.equal(f.runs, 2);
+  for (const [width, scheme] of [[1280, "light"], [1280, "dark"], [375, "light"], [375, "dark"]]) {
+    const { p, ctx, errors } = await page({ width, scheme, hash: "#/costs" });
+    const panel = p.locator(".panel.costs.heading");
+    await panel.waitFor();
+    assert.equal(await p.locator("h3", { hasText: "Where the month is heading" }).count(), 1);
+    const text = (await panel.locator(".forecast", { hasText: "tiles-daily" }).innerText()).replace(/\s+/g, " ");
+    assert.match(text, /^tiles-daily \$0\.\d\d est\. so far in \w+ \d{4} \(Europe\/Lisbon\), 2 runs recorded; budget \$0\.05 a month/, text);
+    if (f.due > 0) assert.match(text, new RegExp(`${f.due} runs? still due; at this month's median of \\$0\\.\\d\\d est\\. a run, the month would end near \\$\\d+\\.\\d\\d est\\. Over its \\$0\\.05 budget: it pauses when it gets there\\.$`), text);
+    else assert.match(text, /No run still due this month\. Within its \$0\.05 budget\.$/, text);
+    const resting = (await panel.locator(".forecast", { hasText: "tiles-resting" }).innerText()).replace(/\s+/g, " ");
+    assert.match(resting, /Paused, so no run is due\. Within its \$0\.05 budget\.$/, resting);
+    // Every dollar figure is an estimate, or the budget.
+    for (const s of [text, resting]) for (const m of s.matchAll(/\$[0-9.]+/g)) assert.match(s.slice(Math.max(0, m.index - 8), m.index + m[0].length + 8), /est\.|budget/, s);
+    assert.match(await panel.locator("p.muted").last().textContent(), /it decides nothing: the budget is still checked before every run/);
+    const over = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(over, 0, `${width}px scrolls sideways`);
+    assert.deepEqual(errors, []);
+    if (process.env.DRAWDOWN_SHOTS) await panel.screenshot({ path: path.join(process.env.DRAWDOWN_SHOTS, `costs-heading-${width}-${scheme}.png`) });
+    await ctx.close();
+  }
+});
+
 const b64 = (s) => Buffer.from(s).toString("base64");
 const postJSON = async (url, body) => (await fetch(BASE + url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
 

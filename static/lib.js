@@ -1311,7 +1311,8 @@ const DD = (() => {
 })();
 
 // === Know before you run (roadmap 12.5) =====================================
-// What a program may use of Claude before it runs (/api/estimate). Added to
+// What a program may use of Claude before it runs (/api/estimate), and where
+// a budgeted schedule's month is heading (/api/costs' forecasts). Added to
 // DD here, in one place. Every dollar figure these give says "at most" or
 // "est."; a figure the server didn't give (null: no price) is never made up.
 Object.assign(DD, (() => {
@@ -1388,6 +1389,31 @@ Object.assign(DD, (() => {
     }));
   }
 
-  return { asEstimate, estimateLines, estimateSteps };
+  // asForecasts is the Costs page's forecasts, if well formed; else null.
+  // A forecast with no projection says why.
+  function asForecasts(v) {
+    const ok = list(v, (f) => str(f.schedule) && /^[a-z0-9-]{1,40}$/.test(f.schedule) && str(f.month) && /^\d{4}-\d{2}$/.test(f.month) && str(f.zone) &&
+      num(f.budget) && usdOrNull(f.spent) && opt(f.spentAtMost, (b) => typeof b === "boolean") && num(f.runs) && usdOrNull(f.perRun) && num(f.due) &&
+      opt(f.paused, (b) => typeof b === "boolean") && usdOrNull(f.projected) && typeof f.over === "boolean" && opt(f.why, str) &&
+      (f.projected !== null || !!f.why) && !(f.over && f.projected === null));
+    return ok ? v : null;
+  }
+
+  // forecastWords says where a schedule's month is heading: what it has
+  // used, what is still due, and where the month would end.
+  function forecastWords(f) {
+    const spent = f.spent === null ? "no estimate so far" : f.spentAtMost ? `at most ${atMost(f.spent)} est. so far` : `${DD.usd(f.spent)} est. so far`;
+    const runs = `${plural(f.runs, "run", "runs")} recorded`;
+    const budget = `$${f.budget.toFixed(2)}`;
+    if (f.projected === null) return { spent, runs, budget, over: false, heading: `No projection: ${f.why}.`, verdict: "" };
+    const heading = f.paused ? "Paused, so no run is due." : f.due === 0 ? "No run still due this month."
+      : `${plural(f.due, "run", "runs")} still due; at this month's median of ${DD.usd(f.perRun)} est. a run, the month would end near ${DD.usd(f.projected)} est.`;
+    // At its budget already, its next run pauses it; heading over, it isn't there yet.
+    const verdict = f.spent >= f.budget ? `It has reached its ${budget} budget${f.paused ? "" : ": its next run pauses it"}.`
+      : f.over ? `Over its ${budget} budget: it pauses when it gets there.` : `Within its ${budget} budget.`;
+    return { spent, runs, budget, over: f.over, heading, verdict };
+  }
+
+  return { asEstimate, estimateLines, estimateSteps, asForecasts, forecastWords };
 })());
 if (typeof module !== "undefined") module.exports = DD;
