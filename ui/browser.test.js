@@ -897,6 +897,82 @@ test("a step waiting for you can be driven here, and handed back", async () => {
   await ctx.close();
 });
 
+// Roadmap 12.3: a running act step this UI's worker runs has Take the
+// wheel under its live view. Pressing it asks once, on this machine; the
+// page says the step pauses before its next action; when it has, the view
+// is the step's browser, saying you have the wheel (not that Claude asked),
+// to drive and hand back as ever. A step another machine runs, or one
+// taken as often as it may be, has no button.
+test("a running step's wheel can be taken, driven and handed back", async () => {
+  const sub = await (await fetch(BASE + "/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ program: '(echo "take")' }) })).json();
+  const shotPage = await browser.newPage({ viewport: { width: 640, height: 400 } });
+  await shotPage.setContent('<body style="margin:0;background:#e9f0fb;font:20px sans-serif"><p style="padding:20px">Delivery address</p><input style="margin:20px;width:300px;height:30px" placeholder="Street"></body>');
+  const jpeg = await shotPage.screenshot({ type: "jpeg", quality: 60 });
+  await shotPage.close();
+  const take = "a".repeat(32), id = "0123456789abcdef0123456789abcdef";
+  const running = { activity: "3", kind: "act", attempt: 1, url: "https://forms.example.org/address", image: "data:image/jpeg;base64," + jpeg.toString("base64"), take, canTake: true };
+  for (const scheme of ["light", "dark"]) {
+    const { p, ctx, errors } = await page({ scheme });
+    await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      r.fulfill({ response: res, json: d });
+    });
+    let frame = running, asks = 0, handed = false;
+    const inputs = [];
+    await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [frame] }) }));
+    await ctx.route(`**/api/wheel/${take}/take`, (r) => { asks++; frame = { ...running, asked: true }; r.fulfill({ status: 204 }); });
+    await ctx.route(`**/api/wheel/${id}/frame*`, (r) => r.fulfill({ contentType: "image/jpeg", body: jpeg }));
+    await ctx.route(`**/api/wheel/${id}/input`, (r) => { inputs.push(r.request().postDataJSON()); r.fulfill({ status: 204 }); });
+    await ctx.route(`**/api/wheel/${id}/handback`, (r) => { handed = true; frame = { ...running, canTake: true }; r.fulfill({ status: 204 }); });
+    await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+    const ask = p.getByRole("group", { name: "Take the wheel" });
+    await ask.waitFor();
+    assert.equal(await p.getByRole("application").count(), 0, "the step's browser is shown before it paused");
+    if (process.env.DRAWDOWN_SHOTS) await p.locator(".live").first().screenshot({ path: path.join(process.env.DRAWDOWN_SHOTS, `take-${scheme}.png`) });
+    await ask.getByRole("button", { name: "Take the wheel" }).click();
+    await ask.getByText("the step pauses before its next action").waitFor();
+    assert.equal(await ask.getByRole("button").isDisabled(), true, "the wheel can be asked for twice");
+    assert.equal(asks, 1);
+    // The step paused for you.
+    frame = { ...running, canTake: false, wheel: { id, node: "n0", reason: "You took the wheel.", url: "https://forms.example.org/address", by: "person" }, here: true, viewport: [1280, 800] };
+    const wheel = p.getByRole("group", { name: "You have the wheel" });
+    await wheel.waitFor();
+    assert.match(await wheel.textContent(), /You have the wheel\. The step paused before its next action/);
+    assert.equal(await p.getByText("heedle needs you").count(), 0, "a wheel you took reads as asked for by Claude");
+    assert.equal(await p.getByRole("group", { name: "Take the wheel" }).count(), 0);
+    const view = wheel.getByRole("application");
+    await p.waitForFunction(() => { const i = document.querySelector(".wheel-view img"); return i && i.complete && i.naturalWidth === 640; });
+    await view.focus();
+    await p.keyboard.type("ab");
+    await p.waitForTimeout(200);
+    assert.deepEqual(inputs, [{ key: "a" }, { key: "b" }]);
+    await wheel.getByRole("button", { name: "Hand back" }).click();
+    await p.waitForFunction(() => !document.querySelector(".wheel-view"));
+    assert.equal(handed, true);
+    // The step runs on, and can be taken again.
+    await p.getByRole("group", { name: "Take the wheel" }).getByRole("button", { name: "Take the wheel" }).waitFor();
+    assert.equal(asks, 1);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+  // A step this UI's worker doesn't run, and one that can't be taken again.
+  for (const f of [{ ...running, canTake: false }, { ...running, take: undefined }]) {
+    const { p, ctx, errors } = await page({});
+    await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      r.fulfill({ response: res, json: d });
+    });
+    await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [f] }) }));
+    await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+    await p.getByAltText("Live view of https://forms.example.org/address").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Take the wheel" }).count(), 0);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
 // Roadmap 9.8: the card names the details act steps may use, and the
 // Connectors page keeps them under You, shown only here.
 test("the card names the details act steps may use, and You keeps them", async () => {

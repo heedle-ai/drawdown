@@ -1009,3 +1009,32 @@ test("taking the wheel: what a frame says, keys and clicks", () => {
   assert.equal(DD.wheelPoint(640, 0, 640, 400, [1280, 800]), null);
   assert.equal(DD.wheelPoint(10, 10, 0, 400, [1280, 800]), null);
 });
+
+// Roadmap 12.3: a person may ask for a running act step's wheel
+// themselves. What a frame says of that is read strictly; a wheel says who
+// asked for it; the record says who asked for each hand-over and how it
+// ended, and is read only when each is one this page knows.
+test("taking the wheel yourself: the frame, the wheel and the record", () => {
+  const take = "a".repeat(32), id = "0123456789abcdef0123456789abcdef";
+  const f = { kind: "act", take, canTake: true };
+  assert.deepEqual(DD.takeOf(f), { id: take, asked: false, can: true });
+  assert.deepEqual(DD.takeOf({ ...f, asked: true }), { id: take, asked: true, can: true });
+  assert.deepEqual(DD.takeOf({ ...f, canTake: false, asked: true }), { id: take, asked: true, can: false });
+  // Nothing to ask: a browse step, no ID or not an ID, a step this UI's
+  // worker doesn't run or that can't be taken again, one waiting already.
+  for (const bad of [{ ...f, kind: "browse" }, { kind: "act", canTake: true }, { ...f, take: "f00d" }, { ...f, take: 7 }, { ...f, canTake: false }, { ...f, canTake: "yes" },
+    { ...f, wheel: { id, reason: "Sign in.", url: "https://x.example/" } }, null]) assert.equal(DD.takeOf(bad), null, JSON.stringify(bad));
+  const w = { kind: "act", wheel: { id, reason: "You took the wheel.", url: "https://x.example/", by: "person" }, here: true };
+  assert.equal(DD.wheelOf(w).by, "person");
+  assert.equal(DD.wheelOf({ ...w, wheel: { ...w.wheel, by: "claude" } }).by, "claude");
+  for (const by of ["page", "", 3, null]) assert.equal(DD.wheelOf({ ...w, wheel: { ...w.wheel, by } }), null, String(by));
+  const over = (h) => actJSON({ handOvers: [{ by: "person", reason: "You took the wheel.", call: 1, ended: "handed_back", ...h }] });
+  assert.deepEqual(DD.parse(over({})).act.handOvers, [{ by: "person", reason: "You took the wheel.", call: 1, ended: "handed_back" }]);
+  assert.equal(DD.parse(actJSON({})).act.handOvers, undefined);
+  for (const bad of [{ by: "page" }, { by: undefined }, { ended: "sent" }, { call: 3 }, { call: -1 }, { call: 1.5 }, { call: "1" }, { reason: 4 }]) assert.deepEqual(DD.parse(over(bad)), { text: over(bad) }, JSON.stringify(bad));
+  assert.deepEqual(DD.parse(actJSON({ handOvers: "x" })), { text: actJSON({ handOvers: "x" }) });
+  assert.equal(DD.handOverWords({ by: "person", ended: "handed_back" }), "you took the wheel; handed back");
+  assert.equal(DD.handOverWords({ by: "person", ended: "no_one_came" }), "you took the wheel; not handed back in time, so Claude carried on");
+  assert.equal(DD.handOverWords({ by: "claude", ended: "no_one_came" }), "Claude asked for you; no one came");
+  assert.equal(DD.handOverWords({ by: "claude", ended: "stopped" }), "Claude asked for you; the step was stopped while it waited");
+});

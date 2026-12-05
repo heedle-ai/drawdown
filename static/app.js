@@ -508,6 +508,8 @@ function ActWork({ act: a, part = "all" }) {
   const failed = a.calls.filter((c) => c.isError).length;
   const summary = part !== "work", work = part !== "summary";
   const finished = a.ended === "finished";
+  // Who asked for each hand-over, by the call it is (roadmap 12.3).
+  const overs = new Map((a.handOvers || []).map((h) => [h.call, h]));
   return html`
     <div class="answer act-work">
       ${summary && html`<pre class="answer-text">${a.text}</pre>`}
@@ -521,6 +523,7 @@ function ActWork({ act: a, part = "all" }) {
         <${Pill} cls=${a.blockedTotal || a.blockedUnknown ? "s-Failed" : "k-other"}>${a.blockedUnknown ? "blocked requests unknown" : `${a.blockedTotal} blocked`}<//>
         ${a.sendWithoutAsking ? html`<${Pill} cls="s-Failed">sent without asking<//>`
           : a.heldTotal > 0 && html`<${Pill} cls="k-other" plain>${a.heldTotal} send${a.heldTotal === 1 ? "" : "s"} held for you<//>`}
+        ${overs.size > 0 && html`<${Pill} cls="k-other" plain>${overs.size} hand-over${overs.size === 1 ? "" : "s"} to a person<//>`}
         ${(a.sentByYou || []).length > 0 && html`<${Pill} cls="k-other" plain>${a.sentByYou.length} sent by you<//>`}
         <${Pill} cls="k-container" mono>image ${a.image.replace(/^sha256:/, "").slice(0, 12)}<//>
         ${a.replay && html`<${ReplayPill} replay=${a.replay} />`}
@@ -532,6 +535,7 @@ function ActWork({ act: a, part = "all" }) {
           <div class="act-head"><span class="act-n">${i + 1}</span>
             <code>${c.tool.replace(/^browser_/, "")}</code>
             ${c.replayed && html`<${Pill} cls="k-other" plain>replayed<//>`}
+            ${overs.has(i) && html`<${Pill} cls="k-other" plain>${DD.handOverWords(overs.get(i))}<//>`}
             ${c.url && html`<span class="mono muted act-url">${c.url}</span>`}</div>
           <pre class="cmd-out">${DD.visible(c.input)}</pre>
           ${c.output && html`<details><summary>${c.isError ? "What went wrong" : "What it saw"}</summary><pre class="cmd-out">${DD.visible(c.output)}${c.truncated ? "\n[cut]" : ""}</pre></details>`}
@@ -664,6 +668,7 @@ function LiveView({ workflow }) {
         <${Pill} cls="k-other" plain>attempt ${f.attempt}<//><span class="muted">${DD.wheelOf(f) ? "waiting for you" : "view only, updates every few seconds"}</span></div>
       ${DD.wheelOf(f) ? html`<${TakeTheWheel} wheel=${DD.wheelOf(f)} />`
         : f.image.startsWith("data:image/jpeg;base64,") && html`<img src=${f.image} alt=${"Live view of " + f.url} />`}
+      ${DD.takeOf(f) && html`<${AskForTheWheel} take=${DD.takeOf(f)} />`}
     </div>`)}</div>`;
 }
 
@@ -3233,6 +3238,34 @@ function ActScript({ script }) {
 
 // === Take the wheel (roadmap 9.10) ==========================================
 
+// AskForTheWheel is under a running act step's live view: Take the wheel
+// asks its step to pause for you (roadmap 12.3). The step pauses before
+// its next action, never inside one; then the view becomes its browser,
+// as when Claude asks (TakeTheWheel). The request goes to the step on
+// this machine, never through Temporal, and only ever makes it pause.
+function AskForTheWheel({ take }) {
+  const [busy, setBusy] = useState(false);
+  const [askedAt, setAskedAt] = useState(0);
+  const [error, setError] = useState("");
+  const ask = async () => {
+    setBusy(true); setError("");
+    const r = await api(`/api/wheel/${take.id}/take`, {});
+    setBusy(false);
+    if (r.ok) setAskedAt(Date.now());
+    else setError((r.data && r.data.error) || String(r.data));
+  };
+  // Asked, as the step says, or as this page just did: the live view
+  // catches up within a few seconds.
+  const asked = take.asked || Date.now() - askedAt < 5000;
+  return html`
+    <div class="take-ask" role="group" aria-label="Take the wheel">
+      <div class="cmd-line">
+        <span class="muted" role="status">${asked ? "Taking the wheel: the step pauses before its next action, then this is its browser to drive." : "You can take over this browser at any moment, and hand it back."}</span>
+        <span style=${{ marginLeft: "auto" }}><button disabled=${busy || asked} onClick=${ask}>${busy || asked ? "Taking the wheel…" : "Take the wheel"}</button></span></div>
+      ${error && html`<p class="error">${error}</p>`}
+    </div>`;
+}
+
 // TakeTheWheel is an act step waiting for you: Claude's reason, and, when
 // this UI runs the step's worker, the browser to drive. Clicks and keys go
 // to the step's browser only while it waits, and only from this machine;
@@ -3240,6 +3273,7 @@ function ActScript({ script }) {
 // password fields, are masked in every frame. Hand back gives Claude the
 // page as you left it.
 function TakeTheWheel({ wheel }) {
+  const yours = wheel.by === "person"; // you asked for it yourself (roadmap 12.3)
   const [n, setN] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -3273,8 +3307,9 @@ function TakeTheWheel({ wheel }) {
     else setError((r.data && r.data.error) || String(r.data));
   };
   return html`
-    <div class="take-wheel" role="group" aria-label="heedle needs you">
-      <p><strong>heedle needs you.</strong> Claude says: <q>${wheel.reason}</q></p>
+    <div class="take-wheel" role="group" aria-label=${yours ? "You have the wheel" : "heedle needs you"}>
+      ${yours ? html`<p><strong>You have the wheel.</strong> The step paused before its next action, and waits for you.</p>`
+        : html`<p><strong>heedle needs you.</strong> Claude says: <q>${wheel.reason}</q></p>`}
       ${!wheel.here ? html`<p class="muted">Take the wheel on the machine whose heedle runs this step: its browser can only be driven from there.</p>`
         : handed ? html`<p class="muted">Handed back: Claude carries on from this page.</p>`
         : html`

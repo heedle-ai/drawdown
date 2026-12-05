@@ -113,6 +113,13 @@ type LiveFrame struct {
 	Wheel    *pirn.ActWheel `json:"wheel,omitempty"`
 	Here     bool           `json:"here,omitempty"`
 	Viewport [2]int         `json:"viewport,omitempty"`
+	// Take is the ID a person asks for a running act step's wheel by
+	// (roadmap 12.3); CanTake whether this UI can ask now (its worker
+	// runs the step, which may still be taken and waits for no one), and
+	// Asked whether they have and the step hasn't paused yet.
+	Take    string `json:"take,omitempty"`
+	CanTake bool   `json:"canTake,omitempty"`
+	Asked   bool   `json:"asked,omitempty"`
 }
 
 // History is the read-only part of a warp store that the UI uses. A
@@ -241,6 +248,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/wheel/{id}/frame", s.wheelFrame)
 	mux.HandleFunc("POST /api/wheel/{id}/input", s.wheelInput)
 	mux.HandleFunc("POST /api/wheel/{id}/handback", s.wheelHandBack)
+	mux.HandleFunc("POST /api/wheel/{id}/take", s.wheelTake)
 	mux.HandleFunc("POST /api/write", s.writeProgram)
 	mux.HandleFunc("POST /api/ask", s.ask)
 	mux.HandleFunc("POST /api/ready", s.ready)
@@ -955,6 +963,15 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		frames = []LiveFrame{}
 	}
 	for i := range frames {
+		// What this process knows of a step it runs is newer than the
+		// step's heartbeat: whether it waits for a person now, whoever
+		// asked, and whether they asked themselves (roadmap 12.3).
+		if st, ok := takingOf(s.Wheels, frames[i]); ok {
+			frames[i].Wheel, frames[i].Asked, frames[i].CanTake = st.Wheel, st.Asked, st.Left > 0 && st.Wheel == nil
+			if st.Wheel != nil {
+				frames[i].Pending = nil // a step waiting for a person waits on no send: its question was withdrawn
+			}
+		}
 		if h := frames[i].Wheel; h != nil && s.Wheels != nil {
 			_, frames[i].Here = s.Wheels.Wheel(h.ID)
 			frames[i].Viewport = [2]int{reed.Width, reed.Height}

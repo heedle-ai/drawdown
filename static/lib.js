@@ -60,7 +60,19 @@ const DD = (() => {
       opt(st.targets, (ts) => objs(ts, (l) => str(l.role) && str(l.name) && opt(l.nth, num)))))) return null;
     // Roadmap 9.10: what a person sent while they drove.
     if (!opt(v.sentByYou, strs)) return null;
+    // Roadmap 12.3: who asked for each hand-over, and how it ended, each
+    // naming one of the step's calls (records before 12.3 have none).
+    if (!opt(v.handOvers, (hs) => objs(hs, (h) => HAND_BY.includes(h.by) && str(h.reason) && Object.hasOwn(HAND_ENDED, h.ended) &&
+      Number.isInteger(h.call) && h.call >= 0 && h.call < v.calls.length))) return null;
     return v;
+  }
+  const HAND_BY = ["claude", "person"];
+  const HAND_ENDED = { handed_back: "handed back", no_one_came: "no one came", stopped: "the step was stopped while it waited" };
+  // handOverWords says, in words, who asked for a hand-over and how it
+  // ended (roadmap 12.3).
+  function handOverWords(h) {
+    if (h.by === "person") return "you took the wheel; " + (h.ended === "no_one_came" ? "not handed back in time, so Claude carried on" : HAND_ENDED[h.ended]);
+    return "Claude asked for you; " + HAND_ENDED[h.ended];
   }
   const isReplay = (r) => r && typeof r === "object" && num(r.steps) && num(r.replayed) && opt(r.from, str) && opt(r.record, str) && opt(r.handedOver, bool) && opt(r.at, num) && opt(r.why, str);
 
@@ -874,12 +886,27 @@ const DD = (() => {
 
   // wheelOf is the step a live frame says waits for a person to take the
   // wheel (roadmap 9.10), with whether this UI can drive it and the page's
-  // size; else null.
+  // size; else null. Its `by` says who asked (roadmap 12.3): Claude
+  // ("claude", or nothing in a frame from before 12.3) or the person
+  // themselves ("person"); any other asker isn't one this page knows.
+  const WHEEL_BY = ["claude", "person"];
   function wheelOf(f) {
     const w = f && f.kind === "act" && f.wheel;
-    if (!w || typeof w !== "object" || !str(w.id) || !/^[0-9a-f]{32}$/.test(w.id) || !str(w.reason) || !opt(w.node, str) || !str(w.url)) return null;
+    if (!w || typeof w !== "object" || !str(w.id) || !/^[0-9a-f]{32}$/.test(w.id) || !str(w.reason) || !opt(w.node, str) || !str(w.url) ||
+      !opt(w.by, (b) => WHEEL_BY.includes(b))) return null;
     const vp = Array.isArray(f.viewport) && f.viewport.length === 2 && f.viewport.every((n) => num(n) && n > 0) ? f.viewport : [1280, 800];
     return { ...w, here: f.here === true, viewport: vp };
+  }
+
+  // takeOf is what a live frame says of taking its step's wheel yourself
+  // (roadmap 12.3): the ID to ask by, whether you can ask now, and whether
+  // you have and the step hasn't paused yet. It is null when there is
+  // nothing to ask here: not an act step this UI's worker runs, one that
+  // waits for a person already, or one taken as often as it may be.
+  function takeOf(f) {
+    if (!f || f.kind !== "act" || !str(f.take) || !/^[0-9a-f]{32}$/.test(f.take) || f.wheel) return null;
+    const asked = f.asked === true, can = f.canTake === true;
+    return asked || can ? { id: f.take, asked, can } : null;
   }
 
   // wheelKey is the key a keydown sends a step's browser, or null: one
@@ -1307,6 +1334,6 @@ const DD = (() => {
     return `https://github.com/${m[1]}/${m[2]}/tree/${b}/skills/${name}`;
   }
 
-  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint };
+  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint, takeOf, handOverWords };
 })();
 if (typeof module !== "undefined") module.exports = DD;

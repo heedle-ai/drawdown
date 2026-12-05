@@ -102,8 +102,9 @@ func (t TemporalClient) Describe(ctx context.Context, workflowID, runID string) 
 // Live reads the heartbeat of each browsing step running in the run's plan
 // (its child workflow, "<workflow ID>/plan"): browse (reed) and act (pirn,
 // roadmap 9.5) heartbeat a reed.Frame, act's with the form it waits to
-// send, if any (pirn.ActBeat, roadmap 9.7). A frame with no picture yet
-// (an act step before its first action) isn't shown.
+// send, if any (pirn.ActBeat, roadmap 9.7), and the ID a person asks for
+// its wheel by (roadmap 12.3). A frame with no picture yet (an act step
+// before its first action) isn't shown.
 func (t TemporalClient) Live(ctx context.Context, workflowID string) ([]LiveFrame, error) {
 	d, err := t.Client.DescribeWorkflowExecution(ctx, workflowID+"/plan", "")
 	if err != nil {
@@ -122,7 +123,7 @@ func (t TemporalClient) Live(ctx context.Context, workflowID string) ([]LiveFram
 		lf := liveFrame(a.GetActivityId(), a.GetAttempt(), f.Frame)
 		lf.Kind = kind
 		if kind == "act" {
-			lf.Pending, lf.Wheel = f.Pending, f.Wheel
+			lf.Pending, lf.Wheel, lf.Take = f.Pending, f.Wheel, f.Take
 		}
 		out = append(out, lf)
 	}
