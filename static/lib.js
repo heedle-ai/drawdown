@@ -1342,7 +1342,10 @@ Object.assign(DD, (() => {
       if (r.at !== undefined && (!str(r.at) || Number.isNaN(Date.parse(r.at)))) return null;
       const detail = r.detail || "", marks = marksOf(r.marks, r.title), detailMarks = marksOf(r.detailMarks, detail);
       if (!marks || !detailMarks) return null;
-      results.push({ kind: r.kind, title: r.title, detail, route: r.route, at: r.at || "", marks, detailMarks });
+      // A run found by what it said: its title is a step's words (step:
+      // which one, "" for its program).
+      if ((r.said !== undefined && typeof r.said !== "boolean") || (r.step !== undefined && !str(r.step)) || ((r.said || r.step) && r.kind !== "run")) return null;
+      results.push({ kind: r.kind, title: r.title, detail, route: r.route, at: r.at || "", marks, detailMarks, said: r.said === true, step: r.step || "" });
     }
     return { query: v.query, results, stopped: v.stopped || [] };
   }

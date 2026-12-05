@@ -3193,7 +3193,7 @@ function Palette({ history }) {
             <li key=${i} id=${"palette-" + i} role="option" aria-selected=${i === at ? "true" : "false"} onMouseMove=${() => setAt(i)} onClick=${() => choose(r)}
               ref=${i === at ? (el) => el && el.scrollIntoView({ block: "nearest" }) : undefined}>
               <span><${Pill} cls=${"k-" + DD.SEARCH_KINDS[r.kind].dye}>${DD.SEARCH_KINDS[r.kind].label}<//></span>
-              <span class=${"title" + (r.kind === "skill" || r.kind === "schedule" || r.kind === "connector" || r.kind === "memory" ? "" : " mono")}><${Marked} text=${r.title} marks=${r.marks} /></span>
+              <span class=${"title" + (r.kind === "program" || (r.kind === "run" && !r.said) ? " mono" : "")}>${r.said && html`<span class="muted">${r.step ? r.step + " said: " : "its program: "}</span>`}<${Marked} text=${r.title} marks=${r.marks} /></span>
               <span class="muted">${ago(r.at)}</span>
               ${r.detail && html`<span class="detail muted"><${Marked} text=${r.detail} marks=${r.detailMarks} /></span>`}
             </li>`)}

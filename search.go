@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,7 +21,8 @@ import (
 // you type, among what the UI already lists: runs and their programs (the
 // records the runs list reads), skills, schedules, connectors and, on this
 // machine, memories. Matching and ranking are sley's Score, here in Go, so
-// the order is tested. It only reads: the store through History, which
+// the order is tested. After them come the runs whose steps said the
+// query's words (loom.Search). It only reads: the store through History, which
 // can't write, Temporal's list of schedules, the connectors file and the
 // memory file as they are. It never asks the keychain anything.
 
@@ -49,6 +51,10 @@ type searchResult struct {
 	Detail string `json:"detail,omitempty"`
 	// Route is the page that shows it: the segments of its #/ link.
 	Route []string `json:"route"`
+	// Said marks a run found by what it said: Title is then a line of a
+	// step's output, and Step that step's node ("" if its program said it).
+	Said bool   `json:"said,omitempty"`
+	Step string `json:"step,omitempty"`
 	// At is when a run was recorded (a program: its latest run).
 	At    *time.Time `json:"at,omitempty"`
 	Score int        `json:"score"`
@@ -90,6 +96,7 @@ type searchState struct {
 	schedules    []candidate
 	schedulesErr string
 	schedulesAt  time.Time
+	runs         loom.SearchCache // which files each record holds
 }
 
 // search is GET /api/search?q=&ref=.
@@ -117,8 +124,36 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := rankSearch(ans.Query, cands)
+	// Then the runs whose steps said the query's words (loom.Search, which
+	// reads the records as they are and ranks them with sley's Rank; their
+	// programs are searched above): each run once, one already found by its
+	// ID as it was.
+	said, err := loom.Search(ctx, s.Store, ref, ans.Query, loom.SearchOptions{Cache: &s.finding.runs, StepsOnly: true})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: err.Error()})
+		return
+	}
+	listed := map[string]bool{}
+	for _, r := range results {
+		if r.Kind == "run" {
+			listed[strings.Join(r.Route, "/")] = true
+		}
+	}
+	for _, h := range said.Hits {
+		at, route := h.At, []string{"run", h.Workflow, h.Run}
+		if listed[strings.Join(route, "/")] {
+			continue
+		}
+		title := oneLine(h.Said)
+		results = append(results, searchResult{Kind: "run", Title: title, Detail: oneLine(h.Program), Said: true, Step: h.Step, Route: route, At: &at, Marks: wordMarks(title, ans.Query)})
+	}
+	for _, why := range said.Stopped {
+		if !slices.Contains(stopped, why) {
+			stopped = append(stopped, why)
+		}
+	}
 	if len(results) > MaxSearchResults {
-		stopped = append(stopped, fmt.Sprintf("Only the best %d of %d matches are listed.", MaxSearchResults, len(results)))
+		stopped = append(stopped, fmt.Sprintf("Only the first %d of %d results are listed.", MaxSearchResults, len(results)))
 		results = results[:MaxSearchResults]
 	}
 	ans.Results, ans.Stopped = append(ans.Results, results...), stopped
@@ -126,8 +161,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 }
 
 // rankSearch matches every candidate against query and orders what
-// matched: best score first, then by kind in SearchKinds' order, then by
-// title and route, so the same things and the same query always give the
+// matched: best score first, then a match in a title before one in a
+// detail, then by kind in SearchKinds' order, then by title and route, so the same things and the same query always give the
 // same list.
 func rankSearch(query string, cands []candidate) []searchResult {
 	order := map[string]int{}
@@ -155,6 +190,8 @@ func rankSearch(query string, cands []candidate) []searchResult {
 		switch {
 		case a.Score != b.Score:
 			return a.Score > b.Score
+		case (len(a.Marks) > 0) != (len(b.Marks) > 0):
+			return len(a.Marks) > 0 // a title that matched before a detail
 		case a.Kind != b.Kind:
 			return order[a.Kind] < order[b.Kind]
 		case a.Title != b.Title:
@@ -193,6 +230,31 @@ func startsWord(runes []rune, j int) bool {
 	}
 	prev := runes[j-1]
 	return !unicode.IsLetter(prev) && !unicode.IsDigit(prev) || unicode.IsLower(prev) && unicode.IsUpper(runes[j])
+}
+
+// wordMarks are the runes of text in its words that are words of query,
+// ignoring case: what a search of what steps said marks.
+func wordMarks(text, query string) []int {
+	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	want := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return !isWord(r) }) {
+		want[w] = true
+	}
+	var marks []int
+	runes := []rune(text)
+	for i := 0; i < len(runes); {
+		j := i
+		for j < len(runes) && isWord(runes[j]) {
+			j++
+		}
+		if j > i && want[strings.ToLower(string(runes[i:j]))] {
+			for k := i; k < j; k++ {
+				marks = append(marks, k)
+			}
+		}
+		i = max(j, i+1)
+	}
+	return marks
 }
 
 // oneLine is text on one line, its runs of white space each one space, at

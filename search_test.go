@@ -31,6 +31,8 @@ type found struct {
 	Route       []string `json:"route"`
 	At          string   `json:"at"`
 	Score       int      `json:"score"`
+	Said        bool     `json:"said"`
+	Step        string   `json:"step"`
 	Marks       []int    `json:"marks"`
 	DetailMarks []int    `json:"detailMarks"`
 }
@@ -158,7 +160,7 @@ func TestSearch_FindsWhatTheUILists(t *testing.T) {
 	for _, id := range []string{commit[:9], wf, run} {
 		_, a, raw := searchAt(t, srv.URL, id)
 		r := kinds(a, "run")
-		if len(r) != 1 || !strings.Contains(r[0].Title, id) || marked(r[0].Title, r[0].Marks) != id || r[0].Detail != `(echo "tiles in Lisbon")` || !reflect.DeepEqual(r[0].Route, []string{"run", wf, run}) {
+		if len(r) < 1 || r[0].Said || !strings.Contains(r[0].Title, id) || marked(r[0].Title, r[0].Marks) != id || r[0].Detail != `(echo "tiles in Lisbon")` || !reflect.DeepEqual(r[0].Route, []string{"run", wf, run}) {
 			t.Errorf("%s: runs %s", id, raw)
 		}
 	}
@@ -237,7 +239,8 @@ func (noSchedules) Schedules(context.Context) ([]loom.Schedule, error) {
 
 // TestInv_SearchRankingIsFixed: results come best match first (a name's
 // start before letters inside it, an unbroken run before a jump), equal
-// scores by kind in SearchKinds' order, then by title; and the same query
+// scores a title before a detail, then by kind in SearchKinds' order, then
+// by title; and the same query
 // over the same things gives byte for byte the same answer. (Roadmap
 // 12.4.)
 func TestInv_SearchRankingIsFixed(t *testing.T) {
@@ -283,7 +286,7 @@ func TestInv_SearchRankingIsFixed(t *testing.T) {
 				t.Errorf("%q lists %s twice", q, key)
 			}
 			seen[key] = true
-			if !validMarks(r.Title, r.Marks) || !validMarks(r.Detail, r.DetailMarks) || (len(r.Marks) == 0) == (len(r.DetailMarks) == 0) || r.Score <= 0 || len(r.Route) == 0 {
+			if !validMarks(r.Title, r.Marks) || !validMarks(r.Detail, r.DetailMarks) || !r.Said && ((len(r.Marks) == 0) == (len(r.DetailMarks) == 0) || r.Score <= 0) || len(r.Route) == 0 {
 				t.Errorf("%q: a result that isn't well formed: %+v", q, r)
 			}
 		}
@@ -326,7 +329,7 @@ func TestInv_SearchIsBounded(t *testing.T) {
 	}
 	want := []string{
 		fmt.Sprintf("Only the latest %d records of this history were searched.", drawdown.ListLimit),
-		fmt.Sprintf("Only the best %d of %d matches are listed.", drawdown.MaxSearchResults, drawdown.ListLimit),
+		fmt.Sprintf("Only the first %d of %d results are listed.", drawdown.MaxSearchResults, drawdown.ListLimit),
 	}
 	if !reflect.DeepEqual(a.Stopped, want) {
 		t.Errorf("stopped = %q, want %q", a.Stopped, want)
@@ -337,11 +340,13 @@ func TestInv_SearchIsBounded(t *testing.T) {
 			t.Errorf("echo found %+v", r)
 		}
 	}
-	if _, a, _ := searchAt(t, w.srv.URL, `(echo "4")`); len(a.Results) != 0 || len(a.Stopped) != 1 {
+	// Its program isn't found; what its step said still is, since runs are
+	// searched by what they said further back (loom.MaxSearchWalk).
+	if _, a, _ := searchAt(t, w.srv.URL, `(echo "4")`); len(kinds(a, "program")) != 0 || len(a.Stopped) != 1 {
 		t.Errorf("a record past the bound was found: %+v", a)
 	}
-	if _, a, _ := searchAt(t, w.srv.URL, `(echo "5")`); len(a.Results) != 1 {
-		t.Errorf("the oldest record within the bound wasn't found: %+v", a)
+	if _, a, _ := searchAt(t, w.srv.URL, `(echo "5")`); len(kinds(a, "program")) != 1 {
+		t.Errorf("the oldest record within the bound wasn't found: %+v", a.Stopped)
 	}
 	if len(raw) > 64<<10 {
 		t.Errorf("the answer is %d bytes", len(raw))
@@ -479,5 +484,44 @@ func TestSearch_SaysWhatItCouldntSearch(t *testing.T) {
 		a.Stopped[1] != "Connectors weren't searched: connectors.json: line 3: no name" ||
 		a.Stopped[2] != "What heedle remembers wasn't searched: its file can't be read (the Memory page says why)." || strings.Contains(raw, "Vegetarian") {
 		t.Errorf("%d %s", code, raw)
+	}
+}
+
+// TestSearch_FindsRunsByWhatTheirStepsSaid: after what matched by name, a
+// search lists the runs whose steps said the query's words (loom.Search):
+// each with the step, a line of what it said with those words marked, its
+// program and its page; a run found by its ID isn't listed again.
+// (Roadmap 12.4.)
+func TestSearch_FindsRunsByWhatTheirStepsSaid(t *testing.T) {
+	w, srv, _ := searchWorld(t)
+	_, a, raw := searchAt(t, srv.URL, "Maintenance until friday")
+	if len(a.Results) != 1 {
+		t.Fatalf("maintenance: %s", raw)
+	}
+	r := a.Results[0]
+	if r.Kind != "run" || !r.Said || r.Step != "n2" || r.Title != "factory: delay: Factory line 2 is down for maintenance until Friday." ||
+		marked(r.Title, r.Marks) != "maintenanceuntilFriday" || !strings.HasPrefix(r.Detail, "(pipe (par (source") || len(r.Route) != 3 || r.Route[0] != "run" || r.At == "" {
+		t.Errorf("maintenance: %+v", r)
+	}
+	// By name first, then by what was said.
+	_, a, raw = searchAt(t, srv.URL, "weather")
+	if len(a.Results) != 4 || a.Results[0].Kind != "skill" || a.Results[0].Title != "weather" || a.Results[1].Kind != "program" || a.Results[2].Title != "tile-hunt" ||
+		!a.Results[3].Said || a.Results[3].Step != "n0" || marked(a.Results[3].Title, a.Results[3].Marks) != "weather" {
+		t.Errorf("weather: %s", raw)
+	}
+	// The run's own ID finds it once, as a run by its ID.
+	_, list, _ := w.call("GET", "/api/runs", nil)
+	for _, row := range list["runs"].([]any) {
+		id := row.(map[string]any)["runId"].(string)
+		_, a, raw := searchAt(t, srv.URL, id)
+		n := 0
+		for _, r := range kinds(a, "run") {
+			if r.Route[2] == id {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s lists its run %d times: %s", id, n, raw)
+		}
 	}
 }

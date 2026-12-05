@@ -1013,8 +1013,11 @@ test("taking the wheel: what a frame says, keys and clicks", () => {
 test("the palette reads only a well-formed search answer, and marks matches as text (roadmap 12.4)", () => {
   const result = { kind: "skill", title: "weekday-digest", detail: "Sends the digest.", route: ["skill", "weekday-digest"], score: 41, marks: [0, 8] };
   const v = DD.asSearch({ query: "wd", results: [result, { kind: "run", title: "9aa33d5", route: ["run", "loom-a", "r1"], at: "2026-12-01T10:00:00Z", score: 3, detailMarks: [] }], stopped: ["Only the latest 200 records of this history were searched."] });
-  assert.deepEqual(v.results[0], { kind: "skill", title: "weekday-digest", detail: "Sends the digest.", route: ["skill", "weekday-digest"], at: "", marks: [0, 8], detailMarks: [] });
-  assert.deepEqual(v.results[1], { kind: "run", title: "9aa33d5", detail: "", route: ["run", "loom-a", "r1"], at: "2026-12-01T10:00:00Z", marks: [], detailMarks: [] });
+  assert.deepEqual(v.results[0], { kind: "skill", title: "weekday-digest", detail: "Sends the digest.", route: ["skill", "weekday-digest"], at: "", marks: [0, 8], detailMarks: [], said: false, step: "" });
+  assert.deepEqual(v.results[1], { kind: "run", title: "9aa33d5", detail: "", route: ["run", "loom-a", "r1"], at: "2026-12-01T10:00:00Z", marks: [], detailMarks: [], said: false, step: "" });
+  // A run found by what a step said: the step, and its words as the title.
+  const said = DD.asSearch({ query: "tiles", results: [{ kind: "run", title: "The best tiles in Lisbon.", detail: "(echo)", route: ["run", "w", "r"], score: 0, said: true, step: "n1", marks: [9, 10, 11, 12, 13] }] });
+  assert.deepEqual([said.results[0].said, said.results[0].step], [true, "n1"]);
   assert.deepEqual(v.stopped, ["Only the latest 200 records of this history were searched."]);
   assert.deepEqual(DD.asSearch({ query: "", results: [] }), { query: "", results: [], stopped: [] });
   // Anything malformed is no answer: an unknown kind, no title, a route no
@@ -1023,7 +1026,7 @@ test("the palette reads only a well-formed search answer, and marks matches as t
   for (const bad of [null, [], { results: [] }, { query: "q" }, { query: "q", results: "x" }, { query: "q", results: [], stopped: "all" }, { query: "q", results: [], stopped: [1] },
     ...[{ kind: "page" }, { kind: "constructor" }, { title: "" }, { title: 7 }, { detail: 7 }, { route: [] }, { route: ["nowhere"] }, { route: ["skill"] }, { route: "skill/x" },
       { route: ["javascript:alert(1)"] }, { route: ["skill", 7] }, { marks: [14] }, { marks: [-1] }, { marks: [3, 3] }, { marks: [4, 2] }, { marks: [0.5] }, { marks: "0" },
-      { detailMarks: [17] }, { detail: undefined, detailMarks: [0] }, { at: "yesterday" }, { at: 7 }].map((change) => ({ query: "q", results: [{ ...result, ...change }] })),
+      { detailMarks: [17] }, { detail: undefined, detailMarks: [0] }, { at: "yesterday" }, { at: 7 }, { said: true }, { step: "n1" }, { said: "yes" }, { step: 1 }].map((change) => ({ query: "q", results: [{ ...result, ...change }] })),
     { query: "q", results: [null] }, { query: "q", results: [result, "x"] }]) {
     assert.equal(DD.asSearch(bad), null, JSON.stringify(bad));
   }
