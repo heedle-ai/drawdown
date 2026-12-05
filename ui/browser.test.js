@@ -1068,6 +1068,33 @@ test("a step a rule stopped says which rule, in heedle's words", async () => {
   assert.equal(handed, true);
   assert.deepEqual(errors, []);
   await ctx.close();
+
+  // "I've finished" (roadmap 12.3) ends the step as finished by you: it
+  // asks the step to finish, never to hand back, and the page says Claude
+  // isn't asked again.
+  const second = await page({});
+  await second.ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+    try {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      await r.fulfill({ response: res, json: d });
+    } catch {}
+  });
+  let finished = 0, back = 0;
+  await second.ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [frame] }) }));
+  await second.ctx.route(`**/api/wheel/${id}/frame*`, (r) => r.fulfill({ contentType: "image/jpeg", body: jpeg }));
+  await second.ctx.route(`**/api/wheel/${id}/finish`, (r) => { finished++; r.fulfill({ status: 204 }); });
+  await second.ctx.route(`**/api/wheel/${id}/handback`, (r) => { back++; r.fulfill({ status: 204 }); });
+  await second.p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+  const driving = second.p.getByRole("group", { name: "heedle needs you" });
+  await driving.getByRole("application").waitFor();
+  assert.match(await driving.textContent(), /I've finished ends the step here as finished by you, without asking Claude again/);
+  await driving.getByRole("button", { name: "I've finished" }).click();
+  await driving.getByText("Finished by you: the step ends here, and Claude isn't asked again.").waitFor();
+  assert.deepEqual([finished, back], [1, 0]);
+  assert.equal(await driving.getByRole("application").count(), 0);
+  assert.deepEqual(second.errors, []);
+  await second.ctx.close();
 });
 
 // Roadmap 9.8: the card names the details act steps may use, and the

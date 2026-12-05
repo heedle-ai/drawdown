@@ -20,14 +20,15 @@ import (
 // with taking set it is a running step instead, whose wheel a person may
 // ask for (roadmap 12.3).
 type fakeWheel struct {
-	keys    []string
-	clicks  [][2]int
-	scrolls [][4]int
-	pastes  []string
-	note    string
-	handed  bool
-	waiting bool
-	taking  *pirn.Taking
+	keys     []string
+	clicks   [][2]int
+	scrolls  [][4]int
+	pastes   []string
+	note     string
+	finished bool
+	handed   bool
+	waiting  bool
+	taking   *pirn.Taking
 }
 
 func (f *fakeWheel) Scroll(x, y, dx, dy int) error {
@@ -76,6 +77,14 @@ func (f *fakeWheel) Frame() reed.Frame {
 	return reed.Frame{URL: "https://forms.example.org/x", JPEG: []byte{0xff, 0xd8, 0xff}}
 }
 func (f *fakeWheel) HandBack() { f.handed, f.waiting = true, false }
+
+func (f *fakeWheel) Finish() error {
+	if !f.waiting {
+		return pirn.ErrNotWaiting
+	}
+	f.finished, f.waiting = true, false
+	return nil
+}
 
 // HandBackWith takes a word as pirn's wheel does: through a check, here
 // loom's, as the worker's is.
@@ -525,6 +534,54 @@ func TestInv_AWordForClaudeIsCheckedOrRefused(t *testing.T) {
 		fw.waiting, fw.handed, fw.note = true, false, "x"
 		if code := call(body, here); code != 204 || !fw.handed || fw.note != "" {
 			t.Errorf("a plain hand back (%q): %d %q", body, code, fw.note)
+		}
+	}
+}
+
+// TestInv_FinishOnlyWhileDriving: "I've finished" ends a step only from a
+// request on this machine, and only while that step waits for a person
+// here; it reaches no browser and hands nothing back to Claude; once
+// finished the step takes no more input. (Roadmap 12.3.)
+func TestInv_FinishOnlyWhileDriving(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	fw := &fakeWheel{waiting: true}
+	h := (&Server{Wheels: fakeWheels{id: fw}}).Handler()
+	call := func(path, remote string, headers ...string) int {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8090/api/wheel/"+path, strings.NewReader("{}"))
+		r.RemoteAddr = remote
+		r.Header.Set("Content-Type", "application/json")
+		for i := 0; i+1 < len(headers); i += 2 {
+			if headers[i] == "Host" {
+				r.Host = headers[i+1]
+			}
+			r.Header.Set(headers[i], headers[i+1])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	const here = "127.0.0.1:50000"
+	for name, c := range map[string]struct {
+		remote  string
+		headers []string
+	}{"another host": {"100.64.0.7:50000", nil}, "through a proxy": {here, []string{"X-Forwarded-For", "100.64.0.7"}}, "another site": {here, []string{"Sec-Fetch-Site", "cross-site"}},
+		"another origin": {here, []string{"Origin", "https://evil.example"}}, "a rebound name": {here, []string{"Host", "evil.example:8090"}}} {
+		if code := call(id+"/finish", c.remote, c.headers...); code < 400 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	if code := call(strings.Repeat("f", 32)+"/finish", here); code != 409 {
+		t.Errorf("a step not waiting: %d", code)
+	}
+	if fw.finished {
+		t.Fatal("a request from elsewhere, or for another step, finished the step")
+	}
+	if code := call(id+"/finish", here); code != 204 || !fw.finished || fw.handed || len(fw.keys)+len(fw.clicks)+len(fw.pastes)+len(fw.scrolls) != 0 {
+		t.Errorf("finishing from here: %d, finished %v, handed back %v", code, fw.finished, fw.handed)
+	}
+	for _, again := range []string{"/finish", "/handback", "/input"} {
+		if code := call(id+again, here); code != 409 {
+			t.Errorf("%s after finishing: %d", again, code)
 		}
 	}
 }

@@ -1091,3 +1091,14 @@ test("a word for Claude in the record", () => {
   assert.equal(DD.parse(over({ note: "signed in; use the second address" })).act.handOvers[0].note, "signed in; use the second address");
   for (const bad of [{ note: 7 }, { note: ["x"] }, { note: "x", ended: "no_one_came" }, { note: "x", ended: "stopped" }]) assert.deepEqual(DD.parse(over(bad)), { text: over(bad) }, JSON.stringify(bad));
 });
+
+// Roadmap 12.3: a step the person finished themselves ends "finished by
+// you", never on Claude's word, and its hand-over says so.
+test("a step you finished yourself", () => {
+  const a = DD.parse(actJSON({ ended: "finished_by_you", handOvers: [{ by: "person", reason: "You took the wheel.", call: 1, ended: "finished" }] })).act;
+  assert.equal(DD.actEndingOf(a), "finished by you: you said it was done");
+  assert.equal(DD.handOverWords(a.handOvers[0]), "you took the wheel; you finished the step yourself");
+  assert.equal(DD.handOverWords({ by: "claude", ended: "finished" }), "Claude asked for you; you finished the step yourself");
+  const bad = actJSON({ handOvers: [{ by: "person", reason: "x", call: 1, ended: "finished", note: "a word" }] });
+  assert.deepEqual(DD.parse(bad), { text: bad });
+});

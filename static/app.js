@@ -507,7 +507,7 @@ function AgentWork({ agent: a, part = "all" }) {
 function ActWork({ act: a, part = "all" }) {
   const failed = a.calls.filter((c) => c.isError).length;
   const summary = part !== "work", work = part !== "summary";
-  const finished = a.ended === "finished";
+  const finished = a.ended === "finished" || a.ended === "finished_by_you";
   // Who asked for each hand-over, by the call it is (roadmap 12.3).
   const overs = new Map((a.handOvers || []).map((h) => [h.call, h]));
   return html`
@@ -3336,6 +3336,15 @@ function TakeTheWheel({ wheel }) {
     box.addEventListener("wheel", wheelTurn, { passive: false });
     return () => box.removeEventListener("wheel", wheelTurn);
   }, [wheel.id, wheel.here, handed]);
+  // "I've finished" ends the step as finished by you: Claude isn't asked
+  // again (roadmap 12.3).
+  const finish = async () => {
+    setBusy(true);
+    const r = await api(`/api/wheel/${wheel.id}/finish`, {});
+    setBusy(false);
+    if (r.ok || r.status === 409) setHanded("finished");
+    else setError((r.data && r.data.error) || String(r.data));
+  };
   // A word for Claude, if you leave one (roadmap 12.3): it is sent to
   // Claude and kept in the record, and one that may not go is refused,
   // the browser still yours.
@@ -3353,6 +3362,7 @@ function TakeTheWheel({ wheel }) {
         : wheel.by === "rule" ? html`<p><strong>heedle needs you.</strong> The step stopped by itself: ${DD.ruleWords(wheel.rule)}.</p>`
         : html`<p><strong>heedle needs you.</strong> Claude says: <q>${wheel.reason}</q></p>`}
       ${!wheel.here ? html`<p class="muted">Take the wheel on the machine whose heedle runs this step: its browser can only be driven from there.</p>`
+        : handed === "finished" ? html`<p class="muted">Finished by you: the step ends here, and Claude isn't asked again.</p>`
         : handed ? html`<p class="muted">Handed back: Claude carries on from this page.</p>`
         : html`
         <p class="muted">Click, type, scroll and paste in the page below: it's this step's browser, paused for you. What you type or paste isn't kept anywhere, and the fields you type into are masked here. What you send yourself goes through, as sent by you. Hand back when you're done.</p>
@@ -3360,7 +3370,9 @@ function TakeTheWheel({ wheel }) {
           <img src=${`/api/wheel/${wheel.id}/frame?n=${n}`} alt=${"The page on " + wheel.url} onClick=${click} draggable="false" />
         </div>
         <div class="cmd-line"><span class="mono muted">${wheel.url}</span>
-          <span style=${{ marginLeft: "auto" }}><button class="primary" disabled=${busy} onClick=${handBack}>${busy ? "Handing back…" : "Hand back"}</button></span></div>
+          <span style=${{ marginLeft: "auto" }} class="pills"><button class="primary" disabled=${busy} onClick=${handBack}>${busy ? "Handing back…" : "Hand back"}</button>
+            <button disabled=${busy} onClick=${finish} title="End this step here as finished by you: Claude isn't asked again">I've finished</button></span></div>
+        <p class="muted">Hand back lets Claude carry on from this page. <strong>I've finished</strong> ends the step here as finished by you, without asking Claude again.</p>
         <label class="wheel-note"><span>A word for Claude, if you like</span>
           <input type="text" maxLength="500" value=${note} onInput=${(e) => setNote(e.target.value)} placeholder="signed in; use the second address" aria-describedby=${"note-" + wheel.id} /></label>
         <p class="muted" id=${"note-" + wheel.id}>It goes with Hand back: one line, sent to Claude and kept in this run's record. Never a password or a code: one that looks like a secret isn't sent.</p>`}

@@ -44,7 +44,7 @@ const DD = (() => {
   // roadmap 9.5), with every field the page reads of the right type and
   // every screenshot a JPEG data URL; else null.
   const JPEG_DATA = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
-  const ENDED = ["finished", "stopped", "max_calls", "max_turns", "timeout", "error", "cancelled"];
+  const ENDED = ["finished", "stopped", "max_calls", "max_turns", "timeout", "error", "cancelled", "finished_by_you"];
   function asAct(v) {
     if (!asAnswer(v) || v.act !== 1 || !str(v.image) || !num(v.turns) || !str(v.url) || !ENDED.includes(v.ended)) return null;
     if (!objs(v.calls, (c) => str(c.tool) && str(c.input) && opt(c.output, str) && opt(c.isError, bool) && opt(c.truncated, bool) &&
@@ -76,7 +76,7 @@ const DD = (() => {
   const ruleFits = (x) => (x.by === "rule" ? str(x.rule) && Object.hasOwn(RULES, x.rule) : x.rule === undefined);
   // ruleWords is why a rule stopped a step, in words.
   const ruleWords = (rule) => RULES[rule];
-  const HAND_ENDED = { handed_back: "handed back", no_one_came: "no one came", stopped: "the step was stopped while it waited" };
+  const HAND_ENDED = { handed_back: "handed back", no_one_came: "no one came", stopped: "the step was stopped while it waited", finished: "you finished the step yourself" };
   // handOverWords says, in words, who asked for a hand-over and how it
   // ended (roadmap 12.3).
   function handOverWords(h) {
@@ -123,6 +123,8 @@ const DD = (() => {
       max_turns: "stopped at the turn limit",
       timeout: "stopped when its time ran out",
       cancelled: "cancelled: nothing was sent",
+      // The person driving it said so (roadmap 12.3): not Claude's word.
+      finished_by_you: "finished by you: you said it was done",
     }[ended] || ended;
   }
 

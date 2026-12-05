@@ -31,6 +31,9 @@ type Wheel interface {
 	// HandBackWith hands back with a word for Claude, if it may go: it
 	// is sent to Claude and kept in the record (roadmap 12.3).
 	HandBackWith(note string) error
+	// Finish ends the step as finished by the person, without asking
+	// Claude again (roadmap 12.3).
+	Finish() error
 }
 
 // Wheels finds the steps of this process waiting for a person (Wheel),
@@ -209,6 +212,21 @@ func (s *Server) wheelHandBack(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// wheelFinish ends the step as finished by the person driving it
+// (roadmap 12.3): "I've finished". Like every driving request, only from
+// this machine and only while the step waits for them.
+func (s *Server) wheelFinish(w http.ResponseWriter, r *http.Request) {
+	wh, ok := s.wheel(w, r)
+	if !ok {
+		return
+	}
+	if err := wh.Finish(); err != nil {
+		writeJSON(w, http.StatusConflict, apiError{Error: "That step isn't waiting for you any more."})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // HandBack is what a hand back may carry: Note, one line for Claude.

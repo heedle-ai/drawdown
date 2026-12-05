@@ -249,6 +249,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/wheel/{id}/input", s.wheelInput)
 	mux.HandleFunc("POST /api/wheel/{id}/handback", s.wheelHandBack)
 	mux.HandleFunc("POST /api/wheel/{id}/take", s.wheelTake)
+	mux.HandleFunc("POST /api/wheel/{id}/finish", s.wheelFinish)
 	mux.HandleFunc("POST /api/write", s.writeProgram)
 	mux.HandleFunc("POST /api/ask", s.ask)
 	mux.HandleFunc("POST /api/ready", s.ready)
