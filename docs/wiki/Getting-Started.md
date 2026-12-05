@@ -5,7 +5,7 @@
 ```bash
 brew install go git temporal       # macOS; on Linux see loom's Getting Started
 mkdir -p ~/src/heedle-ai && cd ~/src/heedle-ai
-for r in weft draft shuttle warp bobbin reed pirn treadle loom drawdown; do git clone https://github.com/heedle-ai/$r.git; done
+for r in weft draft shuttle warp bobbin reed pirn treadle sley loom drawdown; do git clone https://github.com/heedle-ai/$r.git; done
 ```
 
 ## 2. Start Temporal and drawdown
