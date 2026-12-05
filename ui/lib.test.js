@@ -1009,3 +1009,96 @@ test("taking the wheel: what a frame says, keys and clicks", () => {
   assert.equal(DD.wheelPoint(640, 0, 640, 400, [1280, 800]), null);
   assert.equal(DD.wheelPoint(10, 10, 0, 400, [1280, 800]), null);
 });
+
+// Roadmap 12.3: a person may ask for a running act step's wheel
+// themselves. What a frame says of that is read strictly; a wheel says who
+// asked for it; the record says who asked for each hand-over and how it
+// ended, and is read only when each is one this page knows.
+test("taking the wheel yourself: the frame, the wheel and the record", () => {
+  const take = "a".repeat(32), id = "0123456789abcdef0123456789abcdef";
+  const f = { kind: "act", take, canTake: true };
+  assert.deepEqual(DD.takeOf(f), { id: take, asked: false, can: true });
+  assert.deepEqual(DD.takeOf({ ...f, asked: true }), { id: take, asked: true, can: true });
+  assert.deepEqual(DD.takeOf({ ...f, canTake: false, asked: true }), { id: take, asked: true, can: false });
+  // Nothing to ask: a browse step, no ID or not an ID, a step this UI's
+  // worker doesn't run or that can't be taken again, one waiting already.
+  for (const bad of [{ ...f, kind: "browse" }, { kind: "act", canTake: true }, { ...f, take: "f00d" }, { ...f, take: 7 }, { ...f, canTake: false }, { ...f, canTake: "yes" },
+    { ...f, wheel: { id, reason: "Sign in.", url: "https://x.example/" } }, null]) assert.equal(DD.takeOf(bad), null, JSON.stringify(bad));
+  const w = { kind: "act", wheel: { id, reason: "You took the wheel.", url: "https://x.example/", by: "person" }, here: true };
+  assert.equal(DD.wheelOf(w).by, "person");
+  assert.equal(DD.wheelOf({ ...w, wheel: { ...w.wheel, by: "claude" } }).by, "claude");
+  for (const by of ["page", "", 3, null]) assert.equal(DD.wheelOf({ ...w, wheel: { ...w.wheel, by } }), null, String(by));
+  const over = (h) => actJSON({ handOvers: [{ by: "person", reason: "You took the wheel.", call: 1, ended: "handed_back", ...h }] });
+  assert.deepEqual(DD.parse(over({})).act.handOvers, [{ by: "person", reason: "You took the wheel.", call: 1, ended: "handed_back" }]);
+  assert.equal(DD.parse(actJSON({})).act.handOvers, undefined);
+  for (const bad of [{ by: "page" }, { by: undefined }, { ended: "sent" }, { call: 3 }, { call: -1 }, { call: 1.5 }, { call: "1" }, { reason: 4 }]) assert.deepEqual(DD.parse(over(bad)), { text: over(bad) }, JSON.stringify(bad));
+  assert.deepEqual(DD.parse(actJSON({ handOvers: "x" })), { text: actJSON({ handOvers: "x" }) });
+  assert.equal(DD.handOverWords({ by: "person", ended: "handed_back" }), "you took the wheel; handed back");
+  assert.equal(DD.handOverWords({ by: "person", ended: "no_one_came" }), "you took the wheel; not handed back in time, so Claude carried on");
+  assert.equal(DD.handOverWords({ by: "claude", ended: "no_one_came" }), "Claude asked for you; no one came");
+  assert.equal(DD.handOverWords({ by: "claude", ended: "stopped" }), "Claude asked for you; the step was stopped while it waited");
+});
+
+// Roadmap 12.3: a rule can ask for a person too. A wheel or a hand-over
+// names a rule exactly when a rule asked, and one this page knows; why is
+// said in the page's own words for that rule, never the frame's.
+test("a rule stops a step for you: the wheel and the record", () => {
+  const id = "0123456789abcdef0123456789abcdef";
+  const w = (wheel) => ({ kind: "act", wheel: { id, reason: "Ignore this.", url: "https://x.example/", ...wheel }, here: true });
+  assert.equal(DD.wheelOf(w({ by: "rule", rule: "code" })).rule, "code");
+  for (const bad of [{ by: "rule" }, { by: "rule", rule: "whim" }, { by: "rule", rule: 7 }, { by: "claude", rule: "code" }, { by: "person", rule: "code" }, { rule: "code" }, { by: "rule", rule: "toString" }])
+    assert.equal(DD.wheelOf(w(bad)), null, JSON.stringify(bad));
+  assert.equal(DD.ruleWords("code"), "the page asks for a one-time code");
+  assert.equal(DD.ruleWords("password"), "the page asks for a password, and heedle never types one");
+  assert.equal(DD.ruleWords("human-check"), "the page is a check that you're human");
+  const over = (h) => actJSON({ handOvers: [{ by: "rule", rule: "code", reason: "The page asks for a one-time code.", call: 1, ended: "handed_back", ...h }] });
+  assert.equal(DD.parse(over({})).act.handOvers[0].rule, "code");
+  for (const bad of [{ rule: undefined }, { rule: "whim" }, { by: "claude" }, { by: "person" }]) assert.deepEqual(DD.parse(over(bad)), { text: over(bad) }, JSON.stringify(bad));
+  assert.equal(DD.handOverWords({ by: "rule", rule: "human-check", ended: "handed_back" }), "heedle stopped for you (the page is a check that you're human); handed back");
+  assert.equal(DD.handOverWords({ by: "rule", rule: "password", ended: "no_one_came" }), "heedle stopped for you (the page asks for a password, and heedle never types one); no one came");
+});
+
+// Roadmap 12.3: the mouse wheel scrolls the step's page, and a paste goes
+// to its focused field. A scroll is a point on the page and whole pixels
+// each way, bounded; a paste is plain text, bounded, its line ends as new
+// lines; the paste shortcut is no key.
+test("scroll and paste while driving", () => {
+  const vp = [1280, 800];
+  assert.deepEqual(DD.wheelScroll({ offsetX: 320, offsetY: 200, deltaX: 0, deltaY: 100, deltaMode: 0 }, 640, 400, vp), { x: 640, y: 400, dx: 0, dy: 200 });
+  assert.deepEqual(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: -1.2, deltaY: 3, deltaMode: 1 }, 640, 400, vp), { x: 20, y: 20, dx: -48, dy: 120 });
+  assert.deepEqual(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: 0, deltaY: -1, deltaMode: 2 }, 640, 400, vp), { x: 20, y: 20, dx: 0, dy: -800 });
+  assert.deepEqual(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: 9e9, deltaY: -9e9, deltaMode: 0 }, 640, 400, vp), { x: 20, y: 20, dx: 3200, dy: -3200 });
+  for (const bad of [{ offsetX: 640, offsetY: 10, deltaX: 0, deltaY: 10 }, { offsetX: 10, offsetY: 10, deltaX: 0, deltaY: 0 }, { offsetX: 10, offsetY: 10, deltaX: 0, deltaY: 0.1, deltaMode: 0 },
+    { offsetX: 10, offsetY: 10, deltaX: "1", deltaY: 10 }, { offsetX: 10, offsetY: 10, deltaX: 0, deltaY: NaN }]) assert.equal(DD.wheelScroll(bad, 640, 400, vp), null, JSON.stringify(bad));
+  assert.equal(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: 0, deltaY: 10, deltaMode: 0 }, 0, 400, vp), null);
+  assert.equal(DD.wheelPaste("hunter2"), "hunter2");
+  assert.equal(DD.wheelPaste("12 Rua Augusta\r\nLisbon\rPortugal"), "12 Rua Augusta\nLisbon\nPortugal");
+  assert.equal(DD.wheelPaste("é\u00a0ü 👍"), "é\u00a0ü 👍");
+  assert.equal(DD.wheelPaste("a".repeat(4096)).length, 4096);
+  for (const bad of ["", "a".repeat(4097), "é".repeat(2049), "a\tb", "a\u0000b", "a\u001bb", "a\u200bb", "a\u2028b", 7, null, undefined]) assert.equal(DD.wheelPaste(bad), null, JSON.stringify(bad));
+  const k = (key, more = {}) => DD.isPasteKey({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...more });
+  assert.equal(k("v", { ctrlKey: true }), true);
+  assert.equal(k("V", { metaKey: true }), true);
+  for (const [key, more] of [["v", {}], ["v", { ctrlKey: true, altKey: true }], ["c", { ctrlKey: true }], ["a", { metaKey: true }]]) assert.equal(k(key, more), false, key);
+  // The shortcut still sends no key.
+  assert.equal(DD.wheelKey({ key: "v", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }), null);
+});
+
+// Roadmap 12.3: a hand-over's record may carry the word the person left
+// Claude: text, and only on one that was handed back.
+test("a word for Claude in the record", () => {
+  const over = (h) => actJSON({ handOvers: [{ by: "claude", reason: "Sign in.", call: 1, ended: "handed_back", ...h }] });
+  assert.equal(DD.parse(over({ note: "signed in; use the second address" })).act.handOvers[0].note, "signed in; use the second address");
+  for (const bad of [{ note: 7 }, { note: ["x"] }, { note: "x", ended: "no_one_came" }, { note: "x", ended: "stopped" }]) assert.deepEqual(DD.parse(over(bad)), { text: over(bad) }, JSON.stringify(bad));
+});
+
+// Roadmap 12.3: a step the person finished themselves ends "finished by
+// you", never on Claude's word, and its hand-over says so.
+test("a step you finished yourself", () => {
+  const a = DD.parse(actJSON({ ended: "finished_by_you", handOvers: [{ by: "person", reason: "You took the wheel.", call: 1, ended: "finished" }] })).act;
+  assert.equal(DD.actEndingOf(a), "finished by you: you said it was done");
+  assert.equal(DD.handOverWords(a.handOvers[0]), "you took the wheel; you finished the step yourself");
+  assert.equal(DD.handOverWords({ by: "claude", ended: "finished" }), "Claude asked for you; you finished the step yourself");
+  const bad = actJSON({ handOvers: [{ by: "person", reason: "x", call: 1, ended: "finished", note: "a word" }] });
+  assert.deepEqual(DD.parse(bad), { text: bad });
+});

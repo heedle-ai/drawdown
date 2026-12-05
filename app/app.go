@@ -109,7 +109,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	stepKeys := &drawdown.OAuthVault{Keys: vault}
 	// A person may take the wheel of an act step here (roadmap 9.10): the
 	// UI drives the steps this process's worker runs, and only those.
-	wheels := &pirn.Wheels{}
+	wheels := newWheels()
 	if *runWorker {
 		// Every container a step starts says this store's home, so two
 		// heedle homes running at once each tidy only their own (roadmap
@@ -379,3 +379,9 @@ func pricesPath(prices, connectors string, home func() (string, error)) string {
 	}
 	return ""
 }
+
+// newWheels are the worker's act steps a person may drive, shared with
+// the UI. A word they leave Claude at hand back goes through loom's
+// CheckNote, which refuses what looks like a secret (roadmap 12.3): pirn
+// takes no word without a check.
+func newWheels() *pirn.Wheels { return &pirn.Wheels{CheckNote: loom.CheckNote} }

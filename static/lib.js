@@ -44,7 +44,7 @@ const DD = (() => {
   // roadmap 9.5), with every field the page reads of the right type and
   // every screenshot a JPEG data URL; else null.
   const JPEG_DATA = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
-  const ENDED = ["finished", "stopped", "max_calls", "max_turns", "timeout", "error", "cancelled"];
+  const ENDED = ["finished", "stopped", "max_calls", "max_turns", "timeout", "error", "cancelled", "finished_by_you"];
   function asAct(v) {
     if (!asAnswer(v) || v.act !== 1 || !str(v.image) || !num(v.turns) || !str(v.url) || !ENDED.includes(v.ended)) return null;
     if (!objs(v.calls, (c) => str(c.tool) && str(c.input) && opt(c.output, str) && opt(c.isError, bool) && opt(c.truncated, bool) &&
@@ -60,7 +60,29 @@ const DD = (() => {
       opt(st.targets, (ts) => objs(ts, (l) => str(l.role) && str(l.name) && opt(l.nth, num)))))) return null;
     // Roadmap 9.10: what a person sent while they drove.
     if (!opt(v.sentByYou, strs)) return null;
+    // Roadmap 12.3: who asked for each hand-over, and how it ended, each
+    // naming one of the step's calls (records before 12.3 have none).
+    if (!opt(v.handOvers, (hs) => objs(hs, (h) => HAND_BY.includes(h.by) && ruleFits(h) && str(h.reason) && Object.hasOwn(HAND_ENDED, h.ended) &&
+      Number.isInteger(h.call) && h.call >= 0 && h.call < v.calls.length && opt(h.note, (n) => str(n) && h.ended === "handed_back")))) return null;
     return v;
+  }
+  const HAND_BY = ["claude", "person", "rule"];
+  // RULES are the fixed rules that stop a step for a person by itself
+  // (pirn's, roadmap 12.3), each in heedle's own words: the page shows
+  // these, never a reason a beat or a record carries for a rule.
+  const RULES = { password: "the page asks for a password, and heedle never types one", code: "the page asks for a one-time code", "human-check": "the page is a check that you're human" };
+  // ruleFits is whether x (a wheel or a hand-over) names a rule exactly
+  // when a rule asked for it, and one this page knows.
+  const ruleFits = (x) => (x.by === "rule" ? str(x.rule) && Object.hasOwn(RULES, x.rule) : x.rule === undefined);
+  // ruleWords is why a rule stopped a step, in words.
+  const ruleWords = (rule) => RULES[rule];
+  const HAND_ENDED = { handed_back: "handed back", no_one_came: "no one came", stopped: "the step was stopped while it waited", finished: "you finished the step yourself" };
+  // handOverWords says, in words, who asked for a hand-over and how it
+  // ended (roadmap 12.3).
+  function handOverWords(h) {
+    if (h.by === "person") return "you took the wheel; " + (h.ended === "no_one_came" ? "not handed back in time, so Claude carried on" : HAND_ENDED[h.ended]);
+    if (h.by === "rule") return `heedle stopped for you (${RULES[h.rule]}); ${HAND_ENDED[h.ended]}`;
+    return "Claude asked for you; " + HAND_ENDED[h.ended];
   }
   const isReplay = (r) => r && typeof r === "object" && num(r.steps) && num(r.replayed) && opt(r.from, str) && opt(r.record, str) && opt(r.handedOver, bool) && opt(r.at, num) && opt(r.why, str);
 
@@ -101,6 +123,8 @@ const DD = (() => {
       max_turns: "stopped at the turn limit",
       timeout: "stopped when its time ran out",
       cancelled: "cancelled: nothing was sent",
+      // The person driving it said so (roadmap 12.3): not Claude's word.
+      finished_by_you: "finished by you: you said it was done",
     }[ended] || ended;
   }
 
@@ -874,12 +898,28 @@ const DD = (() => {
 
   // wheelOf is the step a live frame says waits for a person to take the
   // wheel (roadmap 9.10), with whether this UI can drive it and the page's
-  // size; else null.
+  // size; else null. Its `by` says who asked (roadmap 12.3): Claude
+  // ("claude", or nothing in a frame from before 12.3) or the person
+  // themselves ("person"), or a rule ("rule", with which: one of RULES);
+  // any other asker isn't one this page knows.
+  const WHEEL_BY = ["claude", "person", "rule"];
   function wheelOf(f) {
     const w = f && f.kind === "act" && f.wheel;
-    if (!w || typeof w !== "object" || !str(w.id) || !/^[0-9a-f]{32}$/.test(w.id) || !str(w.reason) || !opt(w.node, str) || !str(w.url)) return null;
+    if (!w || typeof w !== "object" || !str(w.id) || !/^[0-9a-f]{32}$/.test(w.id) || !str(w.reason) || !opt(w.node, str) || !str(w.url) ||
+      !opt(w.by, (b) => WHEEL_BY.includes(b)) || !ruleFits(w)) return null;
     const vp = Array.isArray(f.viewport) && f.viewport.length === 2 && f.viewport.every((n) => num(n) && n > 0) ? f.viewport : [1280, 800];
     return { ...w, here: f.here === true, viewport: vp };
+  }
+
+  // takeOf is what a live frame says of taking its step's wheel yourself
+  // (roadmap 12.3): the ID to ask by, whether you can ask now, and whether
+  // you have and the step hasn't paused yet. It is null when there is
+  // nothing to ask here: not an act step this UI's worker runs, one that
+  // waits for a person already, or one taken as often as it may be.
+  function takeOf(f) {
+    if (!f || f.kind !== "act" || !str(f.take) || !/^[0-9a-f]{32}$/.test(f.take) || f.wheel) return null;
+    const asked = f.asked === true, can = f.canTake === true;
+    return asked || can ? { id: f.take, asked, can } : null;
   }
 
   // wheelKey is the key a keydown sends a step's browser, or null: one
@@ -901,6 +941,36 @@ const DD = (() => {
     const x = Math.floor(offsetX * viewport[0] / shownW), y = Math.floor(offsetY * viewport[1] / shownH);
     return x >= 0 && y >= 0 && x < viewport[0] && y < viewport[1] ? { x, y } : null;
   }
+
+  // wheelScroll is the scroll a turn of the mouse wheel over the shown
+  // frame sends a step's browser (roadmap 12.3): where on the page, and
+  // how far each way in the page's CSS pixels, at most MAX_SCROLL (reed's
+  // MaxScroll); null off the page or for a turn of nothing. A wheel that
+  // counts lines or pages is turned into pixels.
+  const MAX_SCROLL = 3200;
+  function wheelScroll(e, shownW, shownH, viewport) {
+    const p = wheelPoint(e.offsetX, e.offsetY, shownW, shownH, viewport);
+    if (!p || !num(e.deltaX) || !num(e.deltaY)) return null;
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? viewport[1] : viewport[0] / shownW;
+    const far = (d) => Math.max(-MAX_SCROLL, Math.min(MAX_SCROLL, Math.round(d * unit)));
+    const dx = far(e.deltaX), dy = far(e.deltaY);
+    return dx === 0 && dy === 0 ? null : { ...p, dx, dy };
+  }
+
+  // wheelPaste is the text a paste sends a step's browser (roadmap 12.3),
+  // its line ends as new lines, or null if it isn't something to paste:
+  // nothing, more than MAX_PASTE bytes (reed's MaxPaste), or anything but
+  // printable characters, spaces and new lines.
+  const MAX_PASTE = 4096;
+  function wheelPaste(text) {
+    if (!str(text)) return null;
+    const t = text.replace(/\r\n?/g, "\n");
+    if (t === "" || new TextEncoder().encode(t).length > MAX_PASTE || /[^\n\P{C}]|[\u2028\u2029]/u.test(t)) return null;
+    return t;
+  }
+  // isPasteKey is whether a keydown is the paste shortcut: the page lets
+  // it be, so the paste itself comes (wheelPaste), and sends no key.
+  const isPasteKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && str(e.key) && e.key.toLowerCase() === "v";
 
   // PROFILE are the person's details act steps may use (roadmap 9.8), in
   // words; usesOf says whether v names some of them, each once.
@@ -1307,6 +1377,6 @@ const DD = (() => {
     return `https://github.com/${m[1]}/${m[2]}/tree/${b}/skills/${name}`;
   }
 
-  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint };
+  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint, takeOf, handOverWords, ruleWords, wheelScroll, wheelPaste, isPasteKey };
 })();
 if (typeof module !== "undefined") module.exports = DD;

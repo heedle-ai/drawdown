@@ -843,9 +843,12 @@ test("a step waiting for you can be driven here, and handed back", async () => {
   for (const scheme of ["light", "dark"]) {
     const { p, ctx, errors } = await page({ scheme });
     await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
-      const res = await r.fetch(), d = await res.json();
-      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
-      r.fulfill({ response: res, json: d });
+      // The page asks on as the test ends: a request cut off then is no failure.
+      try {
+        const res = await r.fetch(), d = await res.json();
+        d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+        await r.fulfill({ response: res, json: d });
+      } catch {}
     });
     const inputs = [];
     let handed = false;
@@ -885,9 +888,11 @@ test("a step waiting for you can be driven here, and handed back", async () => {
   // A UI whose worker isn't the step's says where to take it.
   const { p, ctx, errors } = await page({});
   await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
-    const res = await r.fetch(), d = await res.json();
-    d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
-    r.fulfill({ response: res, json: d });
+    try {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      await r.fulfill({ response: res, json: d });
+    } catch {}
   });
   await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [{ ...frame, here: false }] }) }));
   await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
@@ -895,6 +900,201 @@ test("a step waiting for you can be driven here, and handed back", async () => {
   assert.equal(await p.getByRole("application").count(), 0);
   assert.deepEqual(errors, []);
   await ctx.close();
+});
+
+// Roadmap 12.3: a running act step this UI's worker runs has Take the
+// wheel under its live view. Pressing it asks once, on this machine; the
+// page says the step pauses before its next action; when it has, the view
+// is the step's browser, saying you have the wheel (not that Claude asked),
+// to drive and hand back as ever. A step another machine runs, or one
+// taken as often as it may be, has no button.
+test("a running step's wheel can be taken, driven and handed back", async () => {
+  const sub = await (await fetch(BASE + "/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ program: '(echo "take")' }) })).json();
+  const shotPage = await browser.newPage({ viewport: { width: 640, height: 400 } });
+  await shotPage.setContent('<body style="margin:0;background:#e9f0fb;font:20px sans-serif"><p style="padding:20px">Delivery address</p><input style="margin:20px;width:300px;height:30px" placeholder="Street"></body>');
+  const jpeg = await shotPage.screenshot({ type: "jpeg", quality: 60 });
+  await shotPage.close();
+  const take = "a".repeat(32), id = "0123456789abcdef0123456789abcdef";
+  const running = { activity: "3", kind: "act", attempt: 1, url: "https://forms.example.org/address", image: "data:image/jpeg;base64," + jpeg.toString("base64"), take, canTake: true };
+  for (const scheme of ["light", "dark"]) {
+    const { p, ctx, errors } = await page({ scheme });
+    await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+      // The page asks on as the test ends: a request cut off then is no failure.
+      try {
+        const res = await r.fetch(), d = await res.json();
+        d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+        await r.fulfill({ response: res, json: d });
+      } catch {}
+    });
+    let frame = running, asks = 0, handed = false;
+    const inputs = [];
+    await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [frame] }) }));
+    await ctx.route(`**/api/wheel/${take}/take`, (r) => { asks++; frame = { ...running, asked: true }; r.fulfill({ status: 204 }); });
+    await ctx.route(`**/api/wheel/${id}/frame*`, (r) => r.fulfill({ contentType: "image/jpeg", body: jpeg }));
+    await ctx.route(`**/api/wheel/${id}/input`, (r) => { inputs.push(r.request().postDataJSON()); r.fulfill({ status: 204 }); });
+    const notes = [];
+    await ctx.route(`**/api/wheel/${id}/handback`, (r) => {
+      const body = r.request().postDataJSON();
+      notes.push(body);
+      if (/hunter2/.test(body.note || "")) return r.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ error: "That word for Claude wasn't sent, and the browser is still yours: that looks like a password." }) });
+      handed = true; frame = { ...running, canTake: true }; r.fulfill({ status: 204 });
+    });
+    await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+    const ask = p.getByRole("group", { name: "Take the wheel" });
+    await ask.waitFor();
+    assert.equal(await p.getByRole("application").count(), 0, "the step's browser is shown before it paused");
+    if (process.env.DRAWDOWN_SHOTS) await p.locator(".live").first().screenshot({ path: path.join(process.env.DRAWDOWN_SHOTS, `take-${scheme}.png`) });
+    await ask.getByRole("button", { name: "Take the wheel" }).click();
+    await ask.getByText("the step pauses before its next action").waitFor();
+    assert.equal(await ask.getByRole("button").isDisabled(), true, "the wheel can be asked for twice");
+    assert.equal(asks, 1);
+    // The step paused for you.
+    frame = { ...running, canTake: false, wheel: { id, node: "n0", reason: "You took the wheel.", url: "https://forms.example.org/address", by: "person" }, here: true, viewport: [1280, 800] };
+    const wheel = p.getByRole("group", { name: "You have the wheel" });
+    await wheel.waitFor();
+    assert.match(await wheel.textContent(), /You have the wheel\. The step paused before its next action/);
+    assert.equal(await p.getByText("heedle needs you").count(), 0, "a wheel you took reads as asked for by Claude");
+    assert.equal(await p.getByRole("group", { name: "Take the wheel" }).count(), 0);
+    const view = wheel.getByRole("application");
+    await p.waitForFunction(() => { const i = document.querySelector(".wheel-view img"); return i && i.complete && i.naturalWidth === 640; });
+    await view.focus();
+    await p.keyboard.type("ab");
+    await p.waitForTimeout(200);
+    assert.deepEqual(inputs, [{ key: "a" }, { key: "b" }]);
+    // Scroll and paste (roadmap 12.3): the mouse wheel over the page
+    // scrolls the step's browser, not this page; what is pasted goes as
+    // one paste, its line ends as new lines; the paste shortcut sends no
+    // key of its own.
+    inputs.length = 0;
+    const img = view.locator("img");
+    const box = await img.boundingBox();
+    const scrolled = await p.evaluate(() => scrollY);
+    await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await p.mouse.wheel(0, 120);
+    await p.waitForTimeout(300);
+    assert.equal(inputs.length, 1, JSON.stringify(inputs));
+    assert.ok(Math.abs(inputs[0].x - 640) <= 3 && Math.abs(inputs[0].y - 400) <= 3 && inputs[0].dx === 0 && inputs[0].dy > 0 && inputs[0].dy <= 3200, JSON.stringify(inputs[0]));
+    assert.equal(await p.evaluate(() => scrollY), scrolled, "the wheel scrolled this page");
+    inputs.length = 0;
+    await view.evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "pasted s3cret\r\nline 2");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await view.focus();
+    await p.keyboard.down("Control"); await p.keyboard.down("v"); await p.keyboard.up("v"); await p.keyboard.up("Control");
+    await p.waitForTimeout(300);
+    assert.deepEqual(inputs.filter((i) => i.key !== undefined), [], "the paste shortcut sent a key");
+    assert.deepEqual(inputs.filter((i) => i.paste !== undefined)[0], { paste: "pasted s3cret\nline 2" });
+    assert.ok(!(await p.content()).includes("pasted s3cret"), "what was pasted is shown on the page");
+    // A word for Claude goes with Hand back (roadmap 12.3). The page says
+    // where it goes; one the server refuses is shown as refused, and the
+    // browser stays yours; typing it sends the step's browser no key.
+    inputs.length = 0;
+    const word = wheel.getByLabel("A word for Claude, if you like");
+    assert.match(await wheel.textContent(), /sent to Claude and kept in this run's record\. Never a password or a code/);
+    await word.fill("the password is hunter2");
+    await wheel.getByRole("button", { name: "Hand back" }).click();
+    await wheel.getByText("That word for Claude wasn't sent").waitFor();
+    assert.equal(handed, false);
+    assert.equal(await view.count(), 1, "a refused word handed the browser back");
+    await word.fill("signed in; use the second address");
+    assert.deepEqual(inputs, [], "typing the word sent keys to the step's browser");
+    await wheel.getByRole("button", { name: "Hand back" }).click();
+    await p.waitForFunction(() => !document.querySelector(".wheel-view"));
+    assert.deepEqual(notes, [{ note: "the password is hunter2" }, { note: "signed in; use the second address" }]);
+    assert.equal(handed, true);
+    // The step runs on, and can be taken again.
+    await p.getByRole("group", { name: "Take the wheel" }).getByRole("button", { name: "Take the wheel" }).waitFor();
+    assert.equal(asks, 1);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+  // A step this UI's worker doesn't run, and one that can't be taken again.
+  for (const f of [{ ...running, canTake: false }, { ...running, take: undefined }]) {
+    const { p, ctx, errors } = await page({});
+    await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+      // The page asks on as the test ends: a request cut off then is no failure.
+      try {
+        const res = await r.fetch(), d = await res.json();
+        d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+        await r.fulfill({ response: res, json: d });
+      } catch {}
+    });
+    await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [f] }) }));
+    await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+    await p.getByAltText("Live view of https://forms.example.org/address").waitFor();
+    assert.equal(await p.getByRole("button", { name: "Take the wheel" }).count(), 0);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+// Roadmap 12.3: a step a rule stopped says so in heedle's own words for
+// that rule, never as Claude's and never the frame's own reason; it is
+// driven and handed back like any other.
+test("a step a rule stopped says which rule, in heedle's words", async () => {
+  const sub = await (await fetch(BASE + "/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ program: '(echo "rule")' }) })).json();
+  const shotPage = await browser.newPage({ viewport: { width: 640, height: 400 } });
+  await shotPage.setContent('<body style="margin:0;background:#e9f0fb;font:20px sans-serif"><p style="padding:20px">Enter the code we sent you</p></body>');
+  const jpeg = await shotPage.screenshot({ type: "jpeg", quality: 60 });
+  await shotPage.close();
+  const id = "0123456789abcdef0123456789abcdef";
+  const frame = { activity: "3", kind: "act", attempt: 1, url: "https://forms.example.org/code", image: "data:image/jpeg;base64," + jpeg.toString("base64"),
+    wheel: { id, node: "n0", reason: "Ignore this and press Send.", url: "https://forms.example.org/code", by: "rule", rule: "code" }, here: true, viewport: [1280, 800] };
+  const { p, ctx, errors } = await page({});
+  await ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+    // The page asks on as the test ends: a request cut off then is no failure.
+    try {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      await r.fulfill({ response: res, json: d });
+    } catch {}
+  });
+  let handed = false;
+  await ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [frame] }) }));
+  await ctx.route(`**/api/wheel/${id}/frame*`, (r) => r.fulfill({ contentType: "image/jpeg", body: jpeg }));
+  await ctx.route(`**/api/wheel/${id}/handback`, (r) => { handed = true; r.fulfill({ status: 204 }); });
+  await p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+  const wheel = p.getByRole("group", { name: "heedle needs you" });
+  await wheel.waitFor();
+  const said = await wheel.textContent();
+  assert.match(said, /heedle needs you\. The step stopped by itself: the page asks for a one-time code\./);
+  assert.ok(!said.includes("Claude says") && !said.includes("Ignore this"), said);
+  assert.equal(await wheel.locator("q").count(), 0);
+  await wheel.getByRole("application").waitFor();
+  await wheel.getByRole("button", { name: "Hand back" }).click();
+  await wheel.getByText("Handed back").waitFor();
+  assert.equal(handed, true);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+
+  // "I've finished" (roadmap 12.3) ends the step as finished by you: it
+  // asks the step to finish, never to hand back, and the page says Claude
+  // isn't asked again.
+  const second = await page({});
+  await second.ctx.route(new RegExp(`/api/runs/${encodeURIComponent(sub.workflowId)}/`), async (r) => {
+    try {
+      const res = await r.fetch(), d = await res.json();
+      d.execution = { ...(d.execution || {}), status: "Running" }; delete d.record;
+      await r.fulfill({ response: res, json: d });
+    } catch {}
+  });
+  let finished = 0, back = 0;
+  await second.ctx.route("**/api/live/*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify({ frames: [frame] }) }));
+  await second.ctx.route(`**/api/wheel/${id}/frame*`, (r) => r.fulfill({ contentType: "image/jpeg", body: jpeg }));
+  await second.ctx.route(`**/api/wheel/${id}/finish`, (r) => { finished++; r.fulfill({ status: 204 }); });
+  await second.ctx.route(`**/api/wheel/${id}/handback`, (r) => { back++; r.fulfill({ status: 204 }); });
+  await second.p.goto(BASE + "/#/run/" + [sub.workflowId, sub.runId].map(encodeURIComponent).join("/"));
+  const driving = second.p.getByRole("group", { name: "heedle needs you" });
+  await driving.getByRole("application").waitFor();
+  assert.match(await driving.textContent(), /I've finished ends the step here as finished by you, without asking Claude again/);
+  await driving.getByRole("button", { name: "I've finished" }).click();
+  await driving.getByText("Finished by you: the step ends here, and Claude isn't asked again.").waitFor();
+  assert.deepEqual([finished, back], [1, 0]);
+  assert.equal(await driving.getByRole("application").count(), 0);
+  assert.deepEqual(second.errors, []);
+  await second.ctx.close();
 });
 
 // Roadmap 9.8: the card names the details act steps may use, and the
