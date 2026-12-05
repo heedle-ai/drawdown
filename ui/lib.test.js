@@ -1057,3 +1057,29 @@ test("a rule stops a step for you: the wheel and the record", () => {
   assert.equal(DD.handOverWords({ by: "rule", rule: "human-check", ended: "handed_back" }), "heedle stopped for you (the page is a check that you're human); handed back");
   assert.equal(DD.handOverWords({ by: "rule", rule: "password", ended: "no_one_came" }), "heedle stopped for you (the page asks for a password, and heedle never types one); no one came");
 });
+
+// Roadmap 12.3: the mouse wheel scrolls the step's page, and a paste goes
+// to its focused field. A scroll is a point on the page and whole pixels
+// each way, bounded; a paste is plain text, bounded, its line ends as new
+// lines; the paste shortcut is no key.
+test("scroll and paste while driving", () => {
+  const vp = [1280, 800];
+  assert.deepEqual(DD.wheelScroll({ offsetX: 320, offsetY: 200, deltaX: 0, deltaY: 100, deltaMode: 0 }, 640, 400, vp), { x: 640, y: 400, dx: 0, dy: 200 });
+  assert.deepEqual(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: -1.2, deltaY: 3, deltaMode: 1 }, 640, 400, vp), { x: 20, y: 20, dx: -48, dy: 120 });
+  assert.deepEqual(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: 0, deltaY: -1, deltaMode: 2 }, 640, 400, vp), { x: 20, y: 20, dx: 0, dy: -800 });
+  assert.deepEqual(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: 9e9, deltaY: -9e9, deltaMode: 0 }, 640, 400, vp), { x: 20, y: 20, dx: 3200, dy: -3200 });
+  for (const bad of [{ offsetX: 640, offsetY: 10, deltaX: 0, deltaY: 10 }, { offsetX: 10, offsetY: 10, deltaX: 0, deltaY: 0 }, { offsetX: 10, offsetY: 10, deltaX: 0, deltaY: 0.1, deltaMode: 0 },
+    { offsetX: 10, offsetY: 10, deltaX: "1", deltaY: 10 }, { offsetX: 10, offsetY: 10, deltaX: 0, deltaY: NaN }]) assert.equal(DD.wheelScroll(bad, 640, 400, vp), null, JSON.stringify(bad));
+  assert.equal(DD.wheelScroll({ offsetX: 10, offsetY: 10, deltaX: 0, deltaY: 10, deltaMode: 0 }, 0, 400, vp), null);
+  assert.equal(DD.wheelPaste("hunter2"), "hunter2");
+  assert.equal(DD.wheelPaste("12 Rua Augusta\r\nLisbon\rPortugal"), "12 Rua Augusta\nLisbon\nPortugal");
+  assert.equal(DD.wheelPaste("é\u00a0ü 👍"), "é\u00a0ü 👍");
+  assert.equal(DD.wheelPaste("a".repeat(4096)).length, 4096);
+  for (const bad of ["", "a".repeat(4097), "é".repeat(2049), "a\tb", "a\u0000b", "a\u001bb", "a\u200bb", "a\u2028b", 7, null, undefined]) assert.equal(DD.wheelPaste(bad), null, JSON.stringify(bad));
+  const k = (key, more = {}) => DD.isPasteKey({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...more });
+  assert.equal(k("v", { ctrlKey: true }), true);
+  assert.equal(k("V", { metaKey: true }), true);
+  for (const [key, more] of [["v", {}], ["v", { ctrlKey: true, altKey: true }], ["c", { ctrlKey: true }], ["a", { metaKey: true }]]) assert.equal(k(key, more), false, key);
+  // The shortcut still sends no key.
+  assert.equal(DD.wheelKey({ key: "v", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }), null);
+});

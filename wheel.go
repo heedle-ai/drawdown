@@ -21,6 +21,10 @@ import (
 type Wheel interface {
 	Click(x, y int) error
 	Key(key string) error
+	// Scroll is a turn of the mouse wheel, and Paste text pasted into the
+	// focused field, as typed by the person (roadmap 12.3).
+	Scroll(x, y, dx, dy int) error
+	Paste(text string) error
 	Frame() reed.Frame
 	HandBack()
 }
@@ -121,32 +125,38 @@ func (s *Server) wheelFrame(w http.ResponseWriter, r *http.Request) {
 	w.Write(f.JPEG)
 }
 
-// wheelInput is one click or key of the person's (WheelInput). What was
-// typed is never logged, echoed or kept here.
+// wheelInput is one click, key, turn of the mouse wheel or paste of the
+// person's (WheelInput). What was typed or pasted is never logged, echoed
+// or kept here.
 func (s *Server) wheelInput(w http.ResponseWriter, r *http.Request) {
 	wh, ok := s.wheel(w, r)
 	if !ok {
 		return
 	}
 	var in WheelInput
-	if !readJSONUpTo(w, r, &in, 1<<10) {
+	if !readJSONUpTo(w, r, &in, maxWheelInput) {
 		return
 	}
 	var err error
+	point, turn := in.X != nil && in.Y != nil, in.DX != nil && in.DY != nil
 	switch {
-	case in.Key != nil && in.X == nil && in.Y == nil:
+	case in.Key != nil && in.X == nil && in.Y == nil && in.DX == nil && in.DY == nil && in.Paste == nil:
 		err = wh.Key(*in.Key)
-	case in.Key == nil && in.X != nil && in.Y != nil:
+	case in.Paste != nil && in.Key == nil && in.X == nil && in.Y == nil && in.DX == nil && in.DY == nil:
+		err = wh.Paste(*in.Paste)
+	case point && turn && in.Key == nil && in.Paste == nil:
+		err = wh.Scroll(*in.X, *in.Y, *in.DX, *in.DY)
+	case point && in.DX == nil && in.DY == nil && in.Key == nil && in.Paste == nil:
 		err = wh.Click(*in.X, *in.Y)
 	default:
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "an input is a key, or a click's x and y"})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "an input is a key, a click's x and y, a scroll's x, y, dx and dy, or a paste"})
 		return
 	}
 	switch {
 	case errors.Is(err, pirn.ErrNotWaiting):
 		writeJSON(w, http.StatusConflict, apiError{Error: "That step isn't waiting for you any more."})
 	case errors.Is(err, reed.ErrInvalid):
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "That isn't a key or click a person can send here."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "That isn't a key, click, scroll or paste a person can send here."})
 	case err != nil:
 		writeJSON(w, http.StatusBadGateway, apiError{Error: "The browser didn't take it."})
 	default:
@@ -154,12 +164,21 @@ func (s *Server) wheelInput(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// WheelInput is a click at (X, Y) in the page's CSS pixels, or a Key.
+// WheelInput is a click at (X, Y) in the page's CSS pixels, a Key, a turn
+// of the mouse wheel over (X, Y) by (DX, DY), or text to Paste into the
+// focused field (roadmap 12.3).
 type WheelInput struct {
-	X   *int    `json:"x,omitempty"`
-	Y   *int    `json:"y,omitempty"`
-	Key *string `json:"key,omitempty"`
+	X     *int    `json:"x,omitempty"`
+	Y     *int    `json:"y,omitempty"`
+	Key   *string `json:"key,omitempty"`
+	DX    *int    `json:"dx,omitempty"`
+	DY    *int    `json:"dy,omitempty"`
+	Paste *string `json:"paste,omitempty"`
 }
+
+// maxWheelInput bounds an input's body: a paste of reed.MaxPaste bytes,
+// each written as JSON may write it (six bytes at most), and the rest.
+const maxWheelInput = 6*reed.MaxPaste + 1<<10
 
 // wheelHandBack gives the browser back to Claude.
 func (s *Server) wheelHandBack(w http.ResponseWriter, r *http.Request) {

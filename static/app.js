@@ -3293,12 +3293,48 @@ function TakeTheWheel({ wheel }) {
     if (p) send(p);
   };
   // Every key in the view is the step's browser's, sent or not: none acts
-  // on this page (a shortcut would select or scroll it).
+  // on this page (a shortcut would select or scroll it). The paste
+  // shortcut is let be, so the paste itself comes (roadmap 12.3).
   const key = (e) => {
+    if (DD.isPasteKey(e)) return;
     e.preventDefault();
     const k = DD.wheelKey(e);
     if (k !== null) send({ key: k });
   };
+  // What you paste goes to the focused field of the step's browser, as
+  // typed by you: hidden like anything you type.
+  const paste = (e) => {
+    e.preventDefault();
+    const t = DD.wheelPaste(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
+    if (t === null) setError("That can't be pasted here: it is plain text of at most 4,096 bytes.");
+    else send({ paste: t });
+  };
+  // The mouse wheel scrolls the step's page, never this one. React's
+  // wheel listener is passive, so this one is the element's own; turns
+  // that come while one is on its way are added up and sent after it.
+  const view = useRef(null), turning = useRef(null);
+  useEffect(() => {
+    const box = view.current;
+    if (!box) return;
+    const wheelTurn = (e) => {
+      const img = box.querySelector("img");
+      if (!img || e.target !== img) return;
+      e.preventDefault();
+      const s = DD.wheelScroll(e, img.clientWidth, img.clientHeight, wheel.viewport);
+      if (!s) return;
+      if (turning.current) { turning.current = { ...s, dx: turning.current.dx + s.dx, dy: turning.current.dy + s.dy }; return; }
+      const go = async (turn) => {
+        turning.current = { ...turn, dx: 0, dy: 0 };
+        await send({ x: turn.x, y: turn.y, dx: Math.max(-3200, Math.min(3200, turn.dx)), dy: Math.max(-3200, Math.min(3200, turn.dy)) });
+        const more = turning.current;
+        turning.current = null;
+        if (more && (more.dx || more.dy)) go(more);
+      };
+      go(s);
+    };
+    box.addEventListener("wheel", wheelTurn, { passive: false });
+    return () => box.removeEventListener("wheel", wheelTurn);
+  }, [wheel.id, wheel.here, handed]);
   const handBack = async () => {
     setBusy(true);
     const r = await api(`/api/wheel/${wheel.id}/handback`, {});
@@ -3314,8 +3350,8 @@ function TakeTheWheel({ wheel }) {
       ${!wheel.here ? html`<p class="muted">Take the wheel on the machine whose heedle runs this step: its browser can only be driven from there.</p>`
         : handed ? html`<p class="muted">Handed back: Claude carries on from this page.</p>`
         : html`
-        <p class="muted">Click and type in the page below: it's this step's browser, paused for you. What you type isn't kept anywhere, and the fields you type into are masked here. What you send yourself goes through, as sent by you. Hand back when you're done.</p>
-        <div class="wheel-view" tabIndex="0" role="application" aria-label=${"The step's browser, on " + wheel.url} onKeyDown=${key}>
+        <p class="muted">Click, type, scroll and paste in the page below: it's this step's browser, paused for you. What you type or paste isn't kept anywhere, and the fields you type into are masked here. What you send yourself goes through, as sent by you. Hand back when you're done.</p>
+        <div class="wheel-view" ref=${view} tabIndex="0" role="application" aria-label=${"The step's browser, on " + wheel.url} onKeyDown=${key} onPaste=${paste}>
           <img src=${`/api/wheel/${wheel.id}/frame?n=${n}`} alt=${"The page on " + wheel.url} onClick=${click} draggable="false" />
         </div>
         <div class="cmd-line"><span class="mono muted">${wheel.url}</span>

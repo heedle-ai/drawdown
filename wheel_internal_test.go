@@ -20,9 +20,33 @@ import (
 type fakeWheel struct {
 	keys    []string
 	clicks  [][2]int
+	scrolls [][4]int
+	pastes  []string
 	handed  bool
 	waiting bool
 	taking  *pirn.Taking
+}
+
+func (f *fakeWheel) Scroll(x, y, dx, dy int) error {
+	if !f.waiting {
+		return pirn.ErrNotWaiting
+	}
+	if _, err := reed.ScrollJS(x, y, dx, dy); err != nil {
+		return err
+	}
+	f.scrolls = append(f.scrolls, [4]int{x, y, dx, dy})
+	return nil
+}
+
+func (f *fakeWheel) Paste(text string) error {
+	if !f.waiting {
+		return pirn.ErrNotWaiting
+	}
+	if !reed.IsPaste(text) {
+		return reed.ErrInvalid
+	}
+	f.pastes = append(f.pastes, text)
+	return nil
 }
 
 func (f *fakeWheel) Click(x, y int) error {
@@ -346,5 +370,80 @@ func TestInv_LiveSaysWhatThisProcessKnows(t *testing.T) {
 	step.taking.Left = 0
 	if fs = live(); fs[0].CanTake {
 		t.Errorf("taken as often as it may be: %+v", fs[0])
+	}
+}
+
+// TestInv_ScrollAndPasteOnlyWhileDriving: a person's turn of the mouse
+// wheel and what they paste reach a step's browser as their clicks and
+// keys do: only from a request on this machine, only while that step
+// waits for a person here, and only as one scroll (a point and two whole
+// numbers) or one paste (text, of at most reed.MaxPaste bytes); an input
+// is exactly one of a key, a click, a scroll or a paste; and what was
+// pasted is in no answer and no log. (Roadmap 12.3.)
+func TestInv_ScrollAndPasteOnlyWhileDriving(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	fw := &fakeWheel{waiting: true}
+	h := (&Server{Wheels: fakeWheels{id: fw}}).Handler()
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	var answers strings.Builder
+	call := func(body, remote string, headers ...string) int {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8090/api/wheel/"+id+"/input", strings.NewReader(body))
+		r.RemoteAddr = remote
+		r.Header.Set("Content-Type", "application/json")
+		for i := 0; i+1 < len(headers); i += 2 {
+			r.Header.Set(headers[i], headers[i+1])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		answers.WriteString(w.Body.String())
+		return w.Code
+	}
+	const here, there = "127.0.0.1:50000", "100.64.0.7:50000"
+	const paste, scroll = `{"paste":"hunter2-pasted"}`, `{"x":10,"y":20,"dx":0,"dy":300}`
+	for _, body := range []string{paste, scroll} {
+		for name, c := range map[string]struct {
+			remote  string
+			headers []string
+		}{"another host": {there, nil}, "through a proxy": {here, []string{"X-Forwarded-For", "100.64.0.7"}}, "another site": {here, []string{"Sec-Fetch-Site", "cross-site"}}, "another origin": {here, []string{"Origin", "https://evil.example"}}} {
+			if code := call(body, c.remote, c.headers...); code != 403 {
+				t.Errorf("%s, %s: %d", body, name, code)
+			}
+		}
+	}
+	if len(fw.pastes)+len(fw.scrolls) != 0 {
+		t.Fatalf("a paste or scroll from elsewhere reached the browser: %v %v", fw.pastes, fw.scrolls)
+	}
+	if code := call(paste, here); code != 204 || len(fw.pastes) != 1 || fw.pastes[0] != "hunter2-pasted" {
+		t.Errorf("a paste from here: %d %v", code, fw.pastes)
+	}
+	if code := call(scroll, here); code != 204 || len(fw.scrolls) != 1 || fw.scrolls[0] != [4]int{10, 20, 0, 300} {
+		t.Errorf("a scroll from here: %d %v", code, fw.scrolls)
+	}
+	long, _ := json.Marshal(map[string]string{"paste": strings.Repeat("é", reed.MaxPaste/2)})
+	if code := call(string(long), here); code != 204 {
+		t.Errorf("a paste of reed.MaxPaste bytes: %d", code)
+	}
+	tooLong, _ := json.Marshal(map[string]string{"paste": strings.Repeat("a", reed.MaxPaste+1)})
+	huge, _ := json.Marshal(map[string]string{"paste": strings.Repeat("a", 1<<20)})
+	for _, bad := range []string{`{"paste":""}`, `{"paste":"a\u0000b"}`, `{"paste":7}`, string(tooLong), string(huge), `{"paste":"a","key":"b"}`, `{"paste":"a","x":1,"y":2}`,
+		`{"x":1,"y":2,"dx":3}`, `{"dx":0,"dy":10}`, `{"x":1,"y":2,"dx":0,"dy":0}`, `{"x":1,"y":2,"dx":0,"dy":99999}`, `{"x":99999,"y":2,"dx":0,"dy":10}`, `{"x":1,"y":2,"dx":0.5,"dy":10}`,
+		`{"x":1,"y":2,"dx":0,"dy":10,"key":"a"}`, `{"key":"a","dx":1,"dy":1}`} {
+		if code := call(bad, here); code != 400 {
+			t.Errorf("%.60s: %d", bad, code)
+		}
+	}
+	if len(fw.pastes) != 2 || len(fw.scrolls) != 1 || len(fw.keys)+len(fw.clicks) != 0 {
+		t.Errorf("reached the browser: %d pastes, %d scrolls, %d keys, %d clicks", len(fw.pastes), len(fw.scrolls), len(fw.keys), len(fw.clicks))
+	}
+	fw.HandBack()
+	for _, body := range []string{paste, scroll} {
+		if code := call(body, here); code != 409 {
+			t.Errorf("%s after hand back: %d", body, code)
+		}
+	}
+	if strings.Contains(answers.String(), "hunter2") || strings.Contains(logs.String(), "hunter2") {
+		t.Errorf("what was pasted came back:\n%s\n%s", answers.String(), logs.String())
 	}
 }

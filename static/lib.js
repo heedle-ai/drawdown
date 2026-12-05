@@ -940,6 +940,36 @@ const DD = (() => {
     return x >= 0 && y >= 0 && x < viewport[0] && y < viewport[1] ? { x, y } : null;
   }
 
+  // wheelScroll is the scroll a turn of the mouse wheel over the shown
+  // frame sends a step's browser (roadmap 12.3): where on the page, and
+  // how far each way in the page's CSS pixels, at most MAX_SCROLL (reed's
+  // MaxScroll); null off the page or for a turn of nothing. A wheel that
+  // counts lines or pages is turned into pixels.
+  const MAX_SCROLL = 3200;
+  function wheelScroll(e, shownW, shownH, viewport) {
+    const p = wheelPoint(e.offsetX, e.offsetY, shownW, shownH, viewport);
+    if (!p || !num(e.deltaX) || !num(e.deltaY)) return null;
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? viewport[1] : viewport[0] / shownW;
+    const far = (d) => Math.max(-MAX_SCROLL, Math.min(MAX_SCROLL, Math.round(d * unit)));
+    const dx = far(e.deltaX), dy = far(e.deltaY);
+    return dx === 0 && dy === 0 ? null : { ...p, dx, dy };
+  }
+
+  // wheelPaste is the text a paste sends a step's browser (roadmap 12.3),
+  // its line ends as new lines, or null if it isn't something to paste:
+  // nothing, more than MAX_PASTE bytes (reed's MaxPaste), or anything but
+  // printable characters, spaces and new lines.
+  const MAX_PASTE = 4096;
+  function wheelPaste(text) {
+    if (!str(text)) return null;
+    const t = text.replace(/\r\n?/g, "\n");
+    if (t === "" || new TextEncoder().encode(t).length > MAX_PASTE || /[^\n\P{C}]|[\u2028\u2029]/u.test(t)) return null;
+    return t;
+  }
+  // isPasteKey is whether a keydown is the paste shortcut: the page lets
+  // it be, so the paste itself comes (wheelPaste), and sends no key.
+  const isPasteKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && str(e.key) && e.key.toLowerCase() === "v";
+
   // PROFILE are the person's details act steps may use (roadmap 9.8), in
   // words; usesOf says whether v names some of them, each once.
   const PROFILE = { name: "name", email: "email", phone: "phone number", address: "address", birthdate: "date of birth" };
@@ -1345,6 +1375,6 @@ const DD = (() => {
     return `https://github.com/${m[1]}/${m[2]}/tree/${b}/skills/${name}`;
   }
 
-  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint, takeOf, handOverWords, ruleWords };
+  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint, takeOf, handOverWords, ruleWords, wheelScroll, wheelPaste, isPasteKey };
 })();
 if (typeof module !== "undefined") module.exports = DD;

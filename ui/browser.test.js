@@ -950,6 +950,32 @@ test("a running step's wheel can be taken, driven and handed back", async () => 
     await p.keyboard.type("ab");
     await p.waitForTimeout(200);
     assert.deepEqual(inputs, [{ key: "a" }, { key: "b" }]);
+    // Scroll and paste (roadmap 12.3): the mouse wheel over the page
+    // scrolls the step's browser, not this page; what is pasted goes as
+    // one paste, its line ends as new lines; the paste shortcut sends no
+    // key of its own.
+    inputs.length = 0;
+    const img = view.locator("img");
+    const box = await img.boundingBox();
+    const scrolled = await p.evaluate(() => scrollY);
+    await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await p.mouse.wheel(0, 120);
+    await p.waitForTimeout(300);
+    assert.equal(inputs.length, 1, JSON.stringify(inputs));
+    assert.ok(Math.abs(inputs[0].x - 640) <= 3 && Math.abs(inputs[0].y - 400) <= 3 && inputs[0].dx === 0 && inputs[0].dy > 0 && inputs[0].dy <= 3200, JSON.stringify(inputs[0]));
+    assert.equal(await p.evaluate(() => scrollY), scrolled, "the wheel scrolled this page");
+    inputs.length = 0;
+    await view.evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "pasted s3cret\r\nline 2");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await view.focus();
+    await p.keyboard.down("Control"); await p.keyboard.down("v"); await p.keyboard.up("v"); await p.keyboard.up("Control");
+    await p.waitForTimeout(300);
+    assert.deepEqual(inputs.filter((i) => i.key !== undefined), [], "the paste shortcut sent a key");
+    assert.deepEqual(inputs.filter((i) => i.paste !== undefined)[0], { paste: "pasted s3cret\nline 2" });
+    assert.ok(!(await p.content()).includes("pasted s3cret"), "what was pasted is shown on the page");
     await wheel.getByRole("button", { name: "Hand back" }).click();
     await p.waitForFunction(() => !document.querySelector(".wheel-view"));
     assert.equal(handed, true);
