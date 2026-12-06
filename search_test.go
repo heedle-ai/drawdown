@@ -1,8 +1,10 @@
 package drawdown_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,7 +23,9 @@ import (
 	"github.com/heedle-ai/loom"
 	"github.com/heedle-ai/loom/examples/hello/shipment"
 	"github.com/heedle-ai/pirn"
+	"github.com/heedle-ai/shuttle/plan"
 	"github.com/heedle-ai/treadle"
+	"github.com/heedle-ai/warp"
 )
 
 // found is one result of a search, as the API sends it.
@@ -519,5 +524,158 @@ func TestSearch_FindsRunsByWhatTheirStepsSaid(t *testing.T) {
 		if n != 1 {
 			t.Errorf("%s lists its run %d times: %s", id, n, raw)
 		}
+	}
+}
+
+// importRuns records n runs on top of ref in one git process (git
+// fast-import), as loom lays a record out: program.draft, outputs/n0 and
+// the workflow's and run's trailers, run i an hour after run i-1.
+// (Recording through loom costs a dozen git processes a run.)
+func importRuns(t *testing.T, dir, ref, workflow string, n int, program string, said func(i int) string) {
+	t.Helper()
+	var in bytes.Buffer
+	for i := 0; i < n; i++ {
+		msg := fmt.Sprintf("run\n\n%s: %s\n%s: imported-%d\n", loom.TrailerWorkflow, workflow, loom.TrailerRun, i)
+		fmt.Fprintf(&in, "commit %s\nmark :%d\ncommitter loom <loom@heedle.ai> %d +0000\ndata %d\n%s\n", ref, i+1, 1800000000+3600*i, len(msg), msg)
+		if i == 0 {
+			fmt.Fprintf(&in, "from %s^0\n", ref)
+		} else {
+			fmt.Fprintf(&in, "from :%d\n", i)
+		}
+		out := said(i)
+		fmt.Fprintf(&in, "deleteall\nM 100644 inline program.draft\ndata %d\n%s\nM 100644 inline outputs/n0\ndata %d\n%s\n", len(program), program, len(out), out)
+	}
+	cmd := exec.Command("git", "--git-dir", dir, "fast-import", "--quiet")
+	cmd.Stdin = &in
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+}
+
+// noGrep is a store whose git can't search.
+type noGrep struct{ drawdown.History }
+
+func (noGrep) Grep(context.Context, []warp.ID, []string, []string) ([]warp.ID, int, error) {
+	return nil, 0, errors.New("git grep: signal: killed")
+}
+
+// TestInv_SearchAnswersWhenRunsCantBeRanked: a history where every run
+// repeats one output (a schedule that fetches the same 40 KiB page 450
+// times: one blob in the store) is still searched: the answer is 200, with
+// what was found by name, the runs that said the words, and a sentence
+// saying where the search of what steps said stopped. And if that search
+// fails outright, the answer says so in a sentence and keeps the rest:
+// never a 500 for every query because one kind of result couldn't be had.
+// (Review of roadmap 12, A1.)
+func TestInv_SearchAnswersWhenRunsCantBeRanked(t *testing.T) {
+	w, srv, _ := searchWorld(t)
+	page := strings.Repeat("the weather in lisbon today ", (40<<10)/28)
+	importRuns(t, w.store.Dir(), loom.DefaultRef, "wf-watch", 450, `(echo "watch the page")`, func(int) string { return page })
+	for _, q := range []string{"weather", "tile-hunt", "lisbon today"} {
+		code, a, raw := searchAt(t, srv.URL, q)
+		if code != 200 || q != "lisbon today" && len(kinds(a, "skill")) == 0 {
+			t.Fatalf("%q after 450 runs of one page: %d %.300s", q, code, raw)
+		}
+		said, stopped := 0, 0
+		for _, r := range a.Results {
+			if r.Said && r.Route[1] == "wf-watch" {
+				said++
+			}
+		}
+		for _, why := range a.Stopped {
+			if strings.HasSuffix(why, "records were searched: they hold the 8 MiB a search reads.") {
+				stopped++
+			}
+		}
+		if (q != "tile-hunt") != (said > 0) || (q != "tile-hunt") != (stopped == 1) {
+			t.Errorf("%q: %d runs by what they said, stopped %q", q, said, a.Stopped)
+		}
+	}
+	// A search of what steps said that fails is a sentence, not a 500.
+	lib := &treadle.Library{Store: w.store}
+	broken := &drawdown.Server{Skills: lib, Commands: shipment.Registry, Store: noGrep{w.store}, Ref: loom.DefaultRef, Registry: shipment.Registry(), Temporal: w.fake}
+	bsrv := httptest.NewServer(broken.Handler())
+	defer bsrv.Close()
+	code, a, raw := searchAt(t, bsrv.URL, "weather")
+	if code != 200 || len(kinds(a, "skill")) == 0 || !slices.Contains(a.Stopped, "Runs weren't searched by what their steps said: git grep: signal: killed") {
+		t.Errorf("with a search that fails: %d %.400s", code, raw)
+	}
+	for _, r := range a.Results {
+		if r.Said {
+			t.Errorf("a run by what it said, from a search that failed: %+v", r)
+		}
+	}
+}
+
+// TestInv_SearchListsARunOnceAndSeesNewSkills: a run that a query finds
+// both by its ID and by what a step said is listed once, as the run by
+// its ID; a merge is never listed as a run, by its ID or by what its first
+// parent's steps said; and a skill added after a search is found by the next one (the
+// skills a server keeps between searches are read again when one of
+// treadle's refs has moved). (Review of roadmap 12, A2: each of these rules
+// could be removed with every test passing.)
+func TestInv_SearchListsARunOnceAndSeesNewSkills(t *testing.T) {
+	w, srv, _ := searchWorld(t)
+	ctx := context.Background()
+	// A step that says its own run's ID.
+	prog := `(echo "which run")`
+	p, err := loom.Compile(ctx, shipment.Registry(), prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&loom.Recorder{Store: w.store}).Record(ctx, loom.RecordInput{Program: prog, Plan: p, Result: plan.Result{Outputs: map[string]string{"n0": "this is run selfsame-7 speaking"}},
+		Ref: loom.DefaultRef, WorkflowID: "wf-self", RunID: "selfsame-7", At: time.Unix(1800000000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	// By what it said alone, it is found as said.
+	_, a, raw := searchAt(t, srv.URL, "speaking")
+	if rs := kinds(a, "run"); len(rs) != 1 || !rs[0].Said || rs[0].Route[2] != "selfsame-7" {
+		t.Fatalf("speaking: %s", raw)
+	}
+	// By its ID, which its step also said: once, by its ID.
+	_, a, raw = searchAt(t, srv.URL, "selfsame-7")
+	if rs := kinds(a, "run"); len(rs) != 1 || rs[0].Said || rs[0].Title != "selfsame-7" || rs[0].Route[1] != "wf-self" {
+		t.Errorf("selfsame-7 lists %d runs: %s", len(rs), raw)
+	}
+	// A merge is no run of its own: its record holds its first parent's
+	// run again under the merge's own IDs, and no search lists it, by its
+	// ID or by what its steps said.
+	rec := &loom.Recorder{Store: w.store}
+	head, _, err := w.store.Resolve(ctx, loom.DefaultRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Branch(ctx, loom.BranchRecordInput{To: "refs/loom/side", At: head}); err != nil {
+		t.Fatal(err)
+	}
+	for ref, run := range map[string]string{"refs/loom/side": "side-1", loom.DefaultRef: "main-2"} {
+		src := fmt.Sprintf("(echo %q)", run)
+		if _, err := rec.Record(ctx, loom.RecordInput{Program: src, Plan: must(loom.Compile(ctx, shipment.Registry(), src)), Result: plan.Result{Outputs: map[string]string{"n0": "a gondola passes"}},
+			Ref: ref, WorkflowID: "wf-" + run, RunID: run, At: time.Unix(1800000100, 0)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	side, _, _ := w.store.Resolve(ctx, "refs/loom/side")
+	if m, err := rec.Merge(ctx, loom.MergeRecordInput{Into: loom.DefaultRef, Theirs: side, WorkflowID: "wf-joining", RunID: "joining-3", At: time.Unix(1800000200, 0)}); err != nil || m.Kind != loom.MergeCommitted {
+		t.Fatalf("merge: %+v %v", m, err)
+	}
+	for _, q := range []string{"joining-3", "wf-joining"} {
+		if _, a, raw := searchAt(t, srv.URL, q); len(kinds(a, "run")) != 0 {
+			t.Errorf("%s lists the merge as a run: %s", q, raw)
+		}
+	}
+	_, a, raw = searchAt(t, srv.URL, "gondola")
+	if rs := kinds(a, "run"); len(rs) != 1 || rs[0].Route[2] != "main-2" {
+		t.Errorf("gondola: want the one run on this history that said it, never the merge: %s", raw)
+	}
+	// A skill added between two searches.
+	if _, a, raw := searchAt(t, srv.URL, "harbour"); len(kinds(a, "skill")) != 0 {
+		t.Fatalf("harbour, before: %s", raw)
+	}
+	if _, err := (&treadle.Library{Store: w.store}).Add(ctx, skillFolder("harbour-watch", "v1"), time.Unix(1700000200, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, a, raw := searchAt(t, srv.URL, "harbour"); len(kinds(a, "skill")) != 1 || kinds(a, "skill")[0].Title != "harbour-watch" {
+		t.Errorf("harbour, after the skill was added: %s", raw)
 	}
 }

@@ -47,7 +47,10 @@ const results = [
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => location.hash === "#/skill/weekday-digest");
-    assert.equal(await page.locator(".palette").count(), 0, "choosing closes it");
+    // The box closes on the hashchange event, which comes a task after the
+    // hash itself changes: wait for it to go, as long as a wait may take.
+    await page.waitForSelector(".palette", { state: "detached" }).catch(() => assert.fail("choosing closes it"));
+    assert.equal(await page.evaluate(() => location.hash), "#/skill/weekday-digest", "and stays where it went");
     // "/" in a field types; Esc closes and gives focus back.
     await page.evaluate(() => { location.hash = "#/"; });
     await page.waitForSelector("main textarea, main input");
