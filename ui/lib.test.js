@@ -914,7 +914,7 @@ test("an estimate says at most and usually, each dollar figure marked (roadmap 1
       note: "What Claude reads has no limit of the program's, so this is not a limit on the whole cost." },
     { k: "Usually", text: "33,000 tokens in and 3,300 out, $0.10 est. a run.",
       note: "This is the median of its last 12 runs, 2026-11-20 to 2026-12-04. 1 run left out: a step with no counts. In 2 runs an act step replayed its form without Claude." },
-    { k: "It takes", text: "about 1 min 22 s (est.):", note: "its long pole, n0 then n1, at each step's median time, from the 3 runs Temporal still has." },
+    { k: "It takes", text: "about 1 min 22 s (est.):", note: "the slowest step of each layer, n0 then n1, at its median time, from the 3 runs Temporal still has." },
   ]);
   assert.deepEqual(DD.estimateSteps(e), [
     { node: "n0", kind: "ask", tokens: "3,000 in, 300 out", usd: "$0.01 est.", time: "2.1 s", replayed: "" },

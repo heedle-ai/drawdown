@@ -1516,7 +1516,7 @@ Object.assign(DD, (() => {
       note: `This is ${of}.${u.tokens && u.runs > u.counted ? ` ${plural(u.runs - u.counted, "run", "runs")} left out: a step with no counts.` : ""}${
         u.replayed ? ` In ${plural(u.replayed, "run", "runs")} an act step replayed its form without Claude.` : ""}` });
     out.push(u.time ? { k: "It takes", text: `about ${DD.dur(u.time.ms)} (est.):`,
-      note: `its long pole, ${u.time.path.join(" then ")}, at each step's median time, from the ${plural(u.time.runs, "run", "runs")} Temporal still has.` }
+      note: `the slowest step of each layer, ${u.time.path.join(" then ")}, at its median time, from the ${plural(u.time.runs, "run", "runs")} Temporal still has.` }
       : { k: "It takes", text: "no time to give.", note: `${u.noTime[0].toUpperCase()}${u.noTime.slice(1)}.` });
     return out;
   }
