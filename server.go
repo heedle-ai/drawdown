@@ -136,6 +136,7 @@ type History interface {
 	Diff(ctx context.Context, a, b warp.ID) ([]byte, error)
 	DiffBlobs(ctx context.Context, a, b warp.ID) ([]byte, error)
 	Files(ctx context.Context, tree warp.ID) ([]warp.File, error)
+	Grep(ctx context.Context, commits []warp.ID, words, paths []string) (held []warp.ID, searched int, err error)
 	BlobSize(ctx context.Context, id warp.ID) (int64, error)
 	Refs(ctx context.Context, prefix string) ([]warp.RefInfo, error)
 }

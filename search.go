@@ -124,14 +124,17 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := rankSearch(ans.Query, cands)
-	// Then the runs whose steps said the query's words (loom.Search, which
-	// reads the records as they are and ranks them with sley's Rank; their
+	// Then the runs whose steps said the query's words (loom.Search, in which
+	// git finds the records that hold them and sley's Rank orders those; their
 	// programs are searched above): each run once, one already found by its
 	// ID as it was.
+	// If that search fails, the answer says so and keeps what was found by
+	// name: one kind of result never costs the others (review of roadmap
+	// 12, A1).
 	said, err := loom.Search(ctx, s.Store, ref, ans.Query, loom.SearchOptions{Cache: &s.finding.runs, StepsOnly: true})
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, apiError{Error: err.Error()})
-		return
+		said = loom.Found{}
+		stopped = append(stopped, "Runs weren't searched by what their steps said: "+oneLine(err.Error()))
 	}
 	listed := map[string]bool{}
 	for _, r := range results {
