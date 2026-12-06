@@ -507,7 +507,9 @@ function AgentWork({ agent: a, part = "all" }) {
 function ActWork({ act: a, part = "all" }) {
   const failed = a.calls.filter((c) => c.isError).length;
   const summary = part !== "work", work = part !== "summary";
-  const finished = a.ended === "finished";
+  const finished = a.ended === "finished" || a.ended === "finished_by_you";
+  // Who asked for each hand-over, by the call it is (roadmap 12.3).
+  const overs = new Map((a.handOvers || []).map((h) => [h.call, h]));
   return html`
     <div class="answer act-work">
       ${summary && html`<pre class="answer-text">${a.text}</pre>`}
@@ -521,6 +523,7 @@ function ActWork({ act: a, part = "all" }) {
         <${Pill} cls=${a.blockedTotal || a.blockedUnknown ? "s-Failed" : "k-other"}>${a.blockedUnknown ? "blocked requests unknown" : `${a.blockedTotal} blocked`}<//>
         ${a.sendWithoutAsking ? html`<${Pill} cls="s-Failed">sent without asking<//>`
           : a.heldTotal > 0 && html`<${Pill} cls="k-other" plain>${a.heldTotal} send${a.heldTotal === 1 ? "" : "s"} held for you<//>`}
+        ${overs.size > 0 && html`<${Pill} cls="k-other" plain>${overs.size} hand-over${overs.size === 1 ? "" : "s"} to a person<//>`}
         ${(a.sentByYou || []).length > 0 && html`<${Pill} cls="k-other" plain>${a.sentByYou.length} sent by you<//>`}
         <${Pill} cls="k-container" mono>image ${a.image.replace(/^sha256:/, "").slice(0, 12)}<//>
         ${a.replay && html`<${ReplayPill} replay=${a.replay} />`}
@@ -532,7 +535,9 @@ function ActWork({ act: a, part = "all" }) {
           <div class="act-head"><span class="act-n">${i + 1}</span>
             <code>${c.tool.replace(/^browser_/, "")}</code>
             ${c.replayed && html`<${Pill} cls="k-other" plain>replayed<//>`}
+            ${overs.has(i) && html`<${Pill} cls="k-other" plain>${DD.handOverWords(overs.get(i))}<//>`}
             ${c.url && html`<span class="mono muted act-url">${c.url}</span>`}</div>
+          ${overs.has(i) && overs.get(i).note && html`<p class="muted">The person's word for Claude: <q>${overs.get(i).note}</q></p>`}
           <pre class="cmd-out">${DD.visible(c.input)}</pre>
           ${c.output && html`<details><summary>${c.isError ? "What went wrong" : "What it saw"}</summary><pre class="cmd-out">${DD.visible(c.output)}${c.truncated ? "\n[cut]" : ""}</pre></details>`}
           ${c.screenshot && html`<img class="act-shot" src=${c.screenshot} alt=${`After action ${i + 1}, ${c.tool.replace(/^browser_/, "")}${c.url ? ", on " + c.url : ""}`} loading="lazy" />`}
@@ -664,6 +669,7 @@ function LiveView({ workflow }) {
         <${Pill} cls="k-other" plain>attempt ${f.attempt}<//><span class="muted">${DD.wheelOf(f) ? "waiting for you" : "view only, updates every few seconds"}</span></div>
       ${DD.wheelOf(f) ? html`<${TakeTheWheel} wheel=${DD.wheelOf(f)} />`
         : f.image.startsWith("data:image/jpeg;base64,") && html`<img src=${f.image} alt=${"Live view of " + f.url} />`}
+      ${DD.takeOf(f) && html`<${AskForTheWheel} take=${DD.takeOf(f)} />`}
     </div>`)}</div>`;
 }
 
@@ -2105,6 +2111,7 @@ function ProposalCard({ p, history, latest }) {
           </li>`)}
         </ul>`}
         <${ActNote} hosts=${p.actHosts} freely=${p.actSendsFreely} uses=${p.actUses} />
+        <${Estimate} program=${p.program} history=${history} />
         ${!ready ? html`<p><button class="link-btn" onClick=${check}>Check whether it can run</button></p>`
           : !ready.ready && html`<p><button class="link-btn" onClick=${check}>Check again</button></p>`}
         ${shape && html`<${CompositionGraph} plan=${shape.plan} shape=${shape.shape} />`}
@@ -2221,6 +2228,7 @@ function NewRun({ info, history: ref }) {
     <div class="panel">
       <${ProgramEditor} value=${program} onChange=${setProgram} handle=${editor} placeholder='(pipe (par (echo "a") (echo "b")) echo)' />
       <${ActNote} hosts=${actHosts} freely=${actSendsFreely} uses=${actUses} />
+      ${plan && html`<${Estimate} program=${program} history=${ref} />`}
       <div class="row">
         <button class="primary" disabled=${!plan || busy} onClick=${run}>${busy ? "Starting…" : "Run"}</button>
         <button disabled=${!plan || busy} onClick=${() => setScheduling((x) => !x)} aria-expanded=${scheduling}>Schedule…</button>
@@ -2997,6 +3005,39 @@ function ProposalCost({ usage }) {
   return html`<p class="muted proposal-cost">Proposing this used ${models.map((m, i) => html`${i ? "; " : ""}${DD.count(by[m].input)} input and ${DD.count(by[m].output)} output tokens of <span class="mono">${m}</span>`)}.</p>`;
 }
 
+// Estimate says, before a program runs, what it may use of Claude and how
+// long it may take (roadmap 12.5): "at most", from its steps' own limits,
+// and "usually", from its last recorded runs on this history. It asks once
+// the program has stopped changing, and shows only an answer it
+// understands; every dollar figure says "at most" or "est.".
+function Estimate({ program, history }) {
+  const [est, setEst] = useState(null);
+  useEffect(() => {
+    setEst(null);
+    if (!program || !program.trim()) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      const r = await api("/api/estimate", { program, ref: history });
+      if (live) setEst(r.ok ? DD.asEstimate(r.data) : null);
+    }, 400);
+    return () => { live = false; clearTimeout(t); };
+  }, [program, history]);
+  if (!est) return null;
+  const steps = DD.estimateSteps(est);
+  return html`
+    <div class="estimate" role="group" aria-label="What it may use, before it runs">
+      ${DD.estimateLines(est).map((l) => html`<p key=${l.k} class="muted"><strong>${l.k}</strong> ${l.text}${l.note && html` ${l.note}`}</p>`)}
+      ${steps.length > 0 && html`<details><summary class="muted">Usually, step by step</summary>
+        <table class="list costs">
+          <thead><tr><th>Step</th><th>Tokens</th><th class="num">Estimate</th><th class="num">Time</th></tr></thead>
+          <tbody>${steps.map((s) => html`<tr key=${s.node}><td><span class="mono">${s.node}</span> <span class="muted">${s.kind}${s.replayed && ` · ${s.replayed}`}</span></td>
+            <td>${s.tokens}</td><td class="num">${s.usd}</td><td class="num">${s.time}</td></tr>`)}</tbody>
+        </table></details>`}
+      ${est.atMost.requests > 0 && html`<p class="muted">${priceNote(est.atMost.asOf, est.atMost.source, est.atMost.yours ? [est.atMost.model] : [])}</p>`}
+      ${est.pricesError && html`<p class="error">${est.pricesError}</p>`}
+    </div>`;
+}
+
 // KIND_LABELS name the kinds of call the usage ledger adds (roadmap 10.4.1).
 const KIND_LABELS = { "front door": "Front door", "retries": "Retries", "failed runs": "Failed runs" };
 
@@ -3010,6 +3051,8 @@ function CostsPage() {
   const v = DD.asCosts(data.data);
   if (!v) return html`<p class="error">The costs weren't understood.</p>`;
   const [now, ...before] = v.months;
+  // Where each budgeted schedule's month is heading (roadmap 12.5).
+  const heading = DD.asForecasts(v.forecasts) || [];
   return html`
     <h2>Costs</h2>
     <p class="lede">Every call to Claude, by month in ${v.zone}: what runs' records say, and from the usage ledger what no record holds (the front door's asks, attempts that failed and were tried again, runs that failed). ${priceNote(v.asOf, v.source, v.yours)} A model with no price shows its tokens only.</p>
@@ -3025,6 +3068,14 @@ function CostsPage() {
       </table>`}
       ${now.replayed > 0 && html`<p class="muted replayed-note">${now.replayed} act step${now.replayed === 1 ? "" : "s"} replayed an earlier run without asking Claude: no tokens, so ${now.replayed === 1 ? "it isn't" : "they aren't"} counted by model.</p>`}
     </div>
+    ${heading.length > 0 && html`<h3>Where the month is heading</h3>
+    <div class="panel costs heading">
+      ${heading.map((f) => { const w = DD.forecastWords(f); return html`<div class="forecast" key=${f.schedule}>
+        <p><a class="mono" href="#/schedules">${f.schedule}</a> <strong>${w.spent}</strong> <span class="muted">in ${monthName(f.month)} (${f.zone}), ${w.runs}; budget ${w.budget} a month</span></p>
+        <p class=${w.over ? "error" : "muted"}>${w.heading} ${w.verdict}</p></div>`; })}
+      <p class="muted">For each schedule with a budget, in its own time zone: what it has used this month, as its budget counts it; the runs still due, by its own times; and the month's end if each costs this month's median run. An estimate, and it decides nothing: the budget is still checked before every run, on what was used.</p>
+    </div>`}
+    ${typeof v.forecastError === "string" && v.forecastError && html`<p class="muted">${v.forecastError}</p>`}
     <h3>Calls no record holds</h3>
     <div class="panel costs extras">
       <table class="list costs">
@@ -3119,6 +3170,93 @@ function TopBar({ section, at, temporalUI }) {
   <a class="temporal" href=${temporalUI} target="_blank" rel="noopener">Temporal<span aria-hidden="true"> ↗</span><span class="sr"> (opens in a new tab)</span></a><//>`;
 }
 
+// === Find anything: the palette (roadmap 12.4) ==============================
+
+// Marked draws text with the characters a search matched marked: every
+// piece is text, never HTML.
+const Marked = ({ text, marks }) => DD.marked(text, marks).map((p, i) => (p.hit ? html`<mark key=${i}>${p.text}</mark>` : html`<${React.Fragment} key=${i}>${p.text}<//>`));
+
+// Palette is the box "/" opens: it finds runs, programs, skills,
+// schedules, connectors and memories as you type (GET /api/search, ranked
+// by the server), in the history shown. The arrows choose, Enter opens,
+// Esc closes. An answer to an earlier query is dropped.
+function Palette({ history }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [found, setFound] = useState(null);
+  const [at, setAt] = useState(0);
+  const seq = useRef(0);
+  const back = useRef(null);
+  const input = useRef(null);
+  const close = () => { setOpen(false); const b = back.current; back.current = null; if (b && b.focus) b.focus(); };
+  useEffect(() => {
+    if (open) return;
+    const key = (e) => {
+      const t = e.target;
+      const typing = !!(t && t.closest && t.closest("input, textarea, select, [contenteditable], [role='application'], [aria-modal='true']"));
+      if (!DD.opensPalette(e, typing)) return;
+      e.preventDefault();
+      back.current = document.activeElement;
+      setText(""); setFound(null); setAt(0); setOpen(true);
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const gone = () => close();
+    addEventListener("hashchange", gone);
+    input.current && input.current.focus();
+    return () => removeEventListener("hashchange", gone);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const mine = ++seq.current, q = text.trim();
+    if (!q) { setFound(null); return; }
+    const timer = setTimeout(async () => {
+      const r = await api(`/api/search?q=${encodeURIComponent(q)}&ref=${encodeURIComponent(history)}`);
+      if (mine !== seq.current) return;
+      const v = r.ok ? DD.asSearch(r.data) : null;
+      setFound(v || { error: (r.data && typeof r.data.error === "string" && r.data.error) || "The search's answer wasn't understood." });
+      setAt(0);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [open, text, history]);
+  if (!open) return null;
+  const results = (found && found.results) || [];
+  const choose = (r) => { const href = DD.searchHref(r.route); if (location.hash === href) close(); else location.hash = href; };
+  const key = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (results[at]) choose(results[at]); }
+    else if (e.key === "Tab") e.preventDefault(); // the box is the only stop while it's open
+    else if (["ArrowDown", "ArrowUp"].includes(e.key) || ((e.key === "Home" || e.key === "End") && e.ctrlKey)) { e.preventDefault(); setAt(DD.paletteMove(at, results.length, e.key)); }
+  };
+  const q = text.trim();
+  return html`
+    <div class="palette-veil" onMouseDown=${(e) => { if (e.target === e.currentTarget) close(); }}>
+      <div class="palette" role="dialog" aria-modal="true" aria-label="Find anything">
+        <input ref=${input} type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list"
+          aria-activedescendant=${results[at] ? "palette-" + at : undefined} aria-label="Find runs, programs, skills, schedules, connectors and memories"
+          placeholder="Find runs, programs, skills, schedules, connectors, memories" maxLength="200" autoComplete="off" spellCheck="false"
+          value=${text} onChange=${(e) => setText(e.target.value)} onKeyDown=${key} />
+        <ul id="palette-list" role="listbox" aria-label="Results">
+          ${results.map((r, i) => html`
+            <li key=${i} id=${"palette-" + i} role="option" aria-selected=${i === at ? "true" : "false"} onMouseMove=${() => setAt(i)} onClick=${() => choose(r)}
+              ref=${i === at ? (el) => el && el.scrollIntoView({ block: "nearest" }) : undefined}>
+              <span><${Pill} cls=${"k-" + DD.SEARCH_KINDS[r.kind].dye}>${DD.SEARCH_KINDS[r.kind].label}<//></span>
+              <span class=${"title" + (r.kind === "program" || (r.kind === "run" && !r.said) ? " mono" : "")}>${r.said && html`<span class="muted">${r.step ? r.step + " said: " : "its program: "}</span>`}<${Marked} text=${r.title} marks=${r.marks} /></span>
+              <span class="muted">${ago(r.at)}</span>
+              ${r.detail && html`<span class="detail muted"><${Marked} text=${r.detail} marks=${r.detailMarks} /></span>`}
+            </li>`)}
+        </ul>
+        ${found && found.error && html`<p class="palette-note error" role="alert">${found.error}</p>`}
+        ${found && !found.error && results.length === 0 && html`<p class="palette-note muted" role="status">Nothing found for “${found.query}”.</p>`}
+        ${!q && html`<p class="palette-note muted">Type to find. ↑ and ↓ choose, Enter opens, Esc closes.</p>`}
+        ${found && (found.stopped || []).map((s, i) => html`<p class="palette-note muted" key=${i}>${s}</p>`)}
+      </div>
+    </div>`;
+}
+
 function App() {
   const route = useRoute();
   // What to show, which section of the top bar it's in, and whether the
@@ -3202,6 +3340,7 @@ function App() {
     </header>
     <main><${ErrorBoundary} route=${route.join("/")}>${body}<//></main>
     <${TipLayer} tip=${tip} />
+    <${Palette} history=${current} />
     <//><//>`;
 }
 
@@ -3233,6 +3372,34 @@ function ActScript({ script }) {
 
 // === Take the wheel (roadmap 9.10) ==========================================
 
+// AskForTheWheel is under a running act step's live view: Take the wheel
+// asks its step to pause for you (roadmap 12.3). The step pauses before
+// its next action, never inside one; then the view becomes its browser,
+// as when Claude asks (TakeTheWheel). The request goes to the step on
+// this machine, never through Temporal, and only ever makes it pause.
+function AskForTheWheel({ take }) {
+  const [busy, setBusy] = useState(false);
+  const [askedAt, setAskedAt] = useState(0);
+  const [error, setError] = useState("");
+  const ask = async () => {
+    setBusy(true); setError("");
+    const r = await api(`/api/wheel/${take.id}/take`, {});
+    setBusy(false);
+    if (r.ok) setAskedAt(Date.now());
+    else setError((r.data && r.data.error) || String(r.data));
+  };
+  // Asked, as the step says, or as this page just did: the live view
+  // catches up within a few seconds.
+  const asked = take.asked || Date.now() - askedAt < 5000;
+  return html`
+    <div class="take-ask" role="group" aria-label="Take the wheel">
+      <div class="cmd-line">
+        <span class="muted" role="status">${asked ? "Taking the wheel: the step pauses before its next action, then this is its browser to drive." : "You can take over this browser at any moment, and hand it back."}</span>
+        <span style=${{ marginLeft: "auto" }}><button disabled=${busy || asked} onClick=${ask}>${busy || asked ? "Taking the wheel…" : "Take the wheel"}</button></span></div>
+      ${error && html`<p class="error">${error}</p>`}
+    </div>`;
+}
+
 // TakeTheWheel is an act step waiting for you: Claude's reason, and, when
 // this UI runs the step's worker, the browser to drive. Clicks and keys go
 // to the step's browser only while it waits, and only from this machine;
@@ -3240,6 +3407,7 @@ function ActScript({ script }) {
 // password fields, are masked in every frame. Hand back gives Claude the
 // page as you left it.
 function TakeTheWheel({ wheel }) {
+  const yours = wheel.by === "person"; // you asked for it yourself (roadmap 12.3)
   const [n, setN] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -3259,31 +3427,88 @@ function TakeTheWheel({ wheel }) {
     if (p) send(p);
   };
   // Every key in the view is the step's browser's, sent or not: none acts
-  // on this page (a shortcut would select or scroll it).
+  // on this page (a shortcut would select or scroll it). The paste
+  // shortcut is let be, so the paste itself comes (roadmap 12.3).
   const key = (e) => {
+    if (DD.isPasteKey(e)) return;
     e.preventDefault();
     const k = DD.wheelKey(e);
     if (k !== null) send({ key: k });
   };
+  // What you paste goes to the focused field of the step's browser, as
+  // typed by you: hidden like anything you type.
+  const paste = (e) => {
+    e.preventDefault();
+    const t = DD.wheelPaste(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
+    if (t === null) setError("That can't be pasted here: it is plain text of at most 4,096 bytes.");
+    else send({ paste: t });
+  };
+  // The mouse wheel scrolls the step's page, never this one. React's
+  // wheel listener is passive, so this one is the element's own; turns
+  // that come while one is on its way are added up and sent after it.
+  const view = useRef(null), turning = useRef(null);
+  useEffect(() => {
+    const box = view.current;
+    if (!box) return;
+    const wheelTurn = (e) => {
+      const img = box.querySelector("img");
+      if (!img || e.target !== img) return;
+      e.preventDefault();
+      const s = DD.wheelScroll(e, img.clientWidth, img.clientHeight, wheel.viewport);
+      if (!s) return;
+      if (turning.current) { turning.current = { ...s, dx: turning.current.dx + s.dx, dy: turning.current.dy + s.dy }; return; }
+      const go = async (turn) => {
+        turning.current = { ...turn, dx: 0, dy: 0 };
+        await send({ x: turn.x, y: turn.y, dx: Math.max(-3200, Math.min(3200, turn.dx)), dy: Math.max(-3200, Math.min(3200, turn.dy)) });
+        const more = turning.current;
+        turning.current = null;
+        if (more && (more.dx || more.dy)) go(more);
+      };
+      go(s);
+    };
+    box.addEventListener("wheel", wheelTurn, { passive: false });
+    return () => box.removeEventListener("wheel", wheelTurn);
+  }, [wheel.id, wheel.here, handed]);
+  // "I've finished" ends the step as finished by you: Claude isn't asked
+  // again (roadmap 12.3).
+  const finish = async () => {
+    setBusy(true);
+    const r = await api(`/api/wheel/${wheel.id}/finish`, {});
+    setBusy(false);
+    if (r.ok || r.status === 409) setHanded("finished");
+    else setError((r.data && r.data.error) || String(r.data));
+  };
+  // A word for Claude, if you leave one (roadmap 12.3): it is sent to
+  // Claude and kept in the record, and one that may not go is refused,
+  // the browser still yours.
+  const [note, setNote] = useState("");
   const handBack = async () => {
     setBusy(true);
-    const r = await api(`/api/wheel/${wheel.id}/handback`, {});
+    const r = await api(`/api/wheel/${wheel.id}/handback`, note.trim() ? { note: note.trim() } : {});
     setBusy(false);
     if (r.ok || r.status === 409) setHanded(true);
     else setError((r.data && r.data.error) || String(r.data));
   };
   return html`
-    <div class="take-wheel" role="group" aria-label="heedle needs you">
-      <p><strong>heedle needs you.</strong> Claude says: <q>${wheel.reason}</q></p>
+    <div class="take-wheel" role="group" aria-label=${yours ? "You have the wheel" : "heedle needs you"}>
+      ${yours ? html`<p><strong>You have the wheel.</strong> The step paused before its next action, and waits for you.</p>`
+        : wheel.by === "rule" ? html`<p><strong>heedle needs you.</strong> The step stopped by itself: ${DD.ruleWords(wheel.rule)}.</p>`
+        : html`<p><strong>heedle needs you.</strong> Claude says: <q>${wheel.reason}</q></p>`}
       ${!wheel.here ? html`<p class="muted">Take the wheel on the machine whose heedle runs this step: its browser can only be driven from there.</p>`
+        : handed === "finished" ? html`<p class="muted">Finished by you: the step ends here, and Claude isn't asked again.</p>`
         : handed ? html`<p class="muted">Handed back: Claude carries on from this page.</p>`
         : html`
-        <p class="muted">Click and type in the page below: it's this step's browser, paused for you. What you type isn't kept anywhere, and the fields you type into are masked here. What you send yourself goes through, as sent by you. Hand back when you're done.</p>
-        <div class="wheel-view" tabIndex="0" role="application" aria-label=${"The step's browser, on " + wheel.url} onKeyDown=${key}>
+        <p class="muted">Click, type, scroll and paste in the page below: it's this step's browser, paused for you. What you type or paste isn't kept anywhere, and the fields you type into are masked here. What you send yourself goes through, as sent by you. Hand back when you're done.</p>
+        <div class="wheel-view" ref=${view} tabIndex="0" role="application" aria-label=${"The step's browser, on " + wheel.url} onKeyDown=${key} onPaste=${paste}>
           <img src=${`/api/wheel/${wheel.id}/frame?n=${n}`} alt=${"The page on " + wheel.url} onClick=${click} draggable="false" />
         </div>
         <div class="cmd-line"><span class="mono muted">${wheel.url}</span>
-          <span style=${{ marginLeft: "auto" }}><button class="primary" disabled=${busy} onClick=${handBack}>${busy ? "Handing back…" : "Hand back"}</button></span></div>`}
+          <span style=${{ marginLeft: "auto" }} class="pills"><button class="primary" disabled=${busy} onClick=${handBack}>${busy ? "Handing back…" : "Hand back"}</button>
+            <button disabled=${busy} onClick=${finish} title="End this step here as finished by you: Claude isn't asked again">I've finished</button></span></div>
+        <p class="muted">Hand back lets Claude carry on from this page. <strong>I've finished</strong> ends the step here as finished by you, without asking Claude again.</p>
+        <label class="wheel-note"><span>A word for Claude, if you like</span>
+          <input type="text" maxLength="500" value=${note} onInput=${(e) => setNote(e.target.value)} placeholder="signed in; use the second address" aria-describedby=${"note-" + wheel.id} /></label>
+        <p class="muted" id=${"note-" + wheel.id}>It goes with Hand back: one line, sent to Claude and kept in this run's record. Never a password or a code: one that looks like a secret isn't sent.</p>`}
       ${error && html`<p class="error">${error}</p>`}
     </div>`;
 }

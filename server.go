@@ -113,6 +113,13 @@ type LiveFrame struct {
 	Wheel    *pirn.ActWheel `json:"wheel,omitempty"`
 	Here     bool           `json:"here,omitempty"`
 	Viewport [2]int         `json:"viewport,omitempty"`
+	// Take is the ID a person asks for a running act step's wheel by
+	// (roadmap 12.3); CanTake whether this UI can ask now (its worker
+	// runs the step, which may still be taken and waits for no one), and
+	// Asked whether they have and the step hasn't paused yet.
+	Take    string `json:"take,omitempty"`
+	CanTake bool   `json:"canTake,omitempty"`
+	Asked   bool   `json:"asked,omitempty"`
 }
 
 // History is the read-only part of a warp store that the UI uses. A
@@ -129,6 +136,7 @@ type History interface {
 	Diff(ctx context.Context, a, b warp.ID) ([]byte, error)
 	DiffBlobs(ctx context.Context, a, b warp.ID) ([]byte, error)
 	Files(ctx context.Context, tree warp.ID) ([]warp.File, error)
+	Grep(ctx context.Context, commits []warp.ID, words, paths []string) (held []warp.ID, searched int, err error)
 	BlobSize(ctx context.Context, id warp.ID) (int64, error)
 	Refs(ctx context.Context, prefix string) ([]warp.RefInfo, error)
 }
@@ -176,6 +184,10 @@ type Server struct {
 	// PricesFile is your prices file, if any (loom.ReadPrices): costs are
 	// estimated with it (roadmap 10.4).
 	PricesFile string
+	// Model is the model the worker's Claude steps ask (pirn's default if
+	// empty): what a program can use at most is priced for it (roadmap
+	// 12.5).
+	Model string
 	// StoreDir is the store's folder, for the command a skill's Share
 	// panel shows (roadmap 10.6); shown only to this machine.
 	StoreDir string
@@ -205,6 +217,9 @@ type Server struct {
 	System System
 
 	programs sync.Map // tree ID -> program text; trees never change
+
+	// finding is what searches keep between them (search.go; roadmap 12.4).
+	finding searchState
 
 	connectorsMu sync.Mutex // one change to the connectors file at a time
 	signInsMu    sync.Mutex
@@ -241,9 +256,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/wheel/{id}/frame", s.wheelFrame)
 	mux.HandleFunc("POST /api/wheel/{id}/input", s.wheelInput)
 	mux.HandleFunc("POST /api/wheel/{id}/handback", s.wheelHandBack)
+	mux.HandleFunc("POST /api/wheel/{id}/take", s.wheelTake)
+	mux.HandleFunc("POST /api/wheel/{id}/finish", s.wheelFinish)
 	mux.HandleFunc("POST /api/write", s.writeProgram)
 	mux.HandleFunc("POST /api/ask", s.ask)
 	mux.HandleFunc("POST /api/ready", s.ready)
+	mux.HandleFunc("POST /api/estimate", s.estimate)
 	mux.HandleFunc("POST /api/skills/create", s.createSkill)
 	mux.HandleFunc("POST /api/skills/import", s.importSkill)
 	mux.HandleFunc("POST /api/skills/catalog", s.catalog)
@@ -268,6 +286,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/connectors/remove", s.addConnector)
 	mux.HandleFunc("POST /api/connectors/connect", s.connectConnector)
 	mux.HandleFunc("GET /oauth/callback", s.oauthCallback)
+	mux.HandleFunc("GET /api/search", s.search) // find anything (roadmap 12.4): search.go
 	mux.HandleFunc("GET /api/system", s.system)
 	mux.HandleFunc("POST /api/system/stop", s.systemStop)
 	mux.HandleFunc("POST /api/system/prune", s.systemPrune)
@@ -955,6 +974,15 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		frames = []LiveFrame{}
 	}
 	for i := range frames {
+		// What this process knows of a step it runs is newer than the
+		// step's heartbeat: whether it waits for a person now, whoever
+		// asked, and whether they asked themselves (roadmap 12.3).
+		if st, ok := takingOf(s.Wheels, frames[i]); ok {
+			frames[i].Wheel, frames[i].Asked, frames[i].CanTake = st.Wheel, st.Asked, st.Left > 0 && st.Wheel == nil
+			if st.Wheel != nil {
+				frames[i].Pending = nil // a step waiting for a person waits on no send: its question was withdrawn
+			}
+		}
 		if h := frames[i].Wheel; h != nil && s.Wheels != nil {
 			_, frames[i].Here = s.Wheels.Wheel(h.ID)
 			frames[i].Viewport = [2]int{reed.Width, reed.Height}

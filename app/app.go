@@ -109,7 +109,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	stepKeys := &drawdown.OAuthVault{Keys: vault}
 	// A person may take the wheel of an act step here (roadmap 9.10): the
 	// UI drives the steps this process's worker runs, and only those.
-	wheels := &pirn.Wheels{}
+	wheels := newWheels()
 	if *runWorker {
 		// Every container a step starts says this store's home, so two
 		// heedle homes running at once each tidy only their own (roadmap
@@ -212,6 +212,9 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 			}
 			return loom.CheckReady(ctx, p, lib, loom.Worker{Connectors: cs, Keys: agent.Vault, Agents: agent.Image != "", Browsers: *browserImage != "", BrowserAgents: *browserAgentImage != ""})
 		}, MemoryFile: *memoryFile}
+		// A proposal says what it may use and take, from this worker's
+		// records, model and prices, and Temporal's times (roadmap 12.5).
+		writer.Estimate = loom.Estimator{Records: s, Times: loom.TemporalTimes{Client: c}, Model: *askModel, PricesFile: *pricesFile}.Estimate
 		loom.RegisterWriter(w, writer)
 		loom.RegisterAsk(w, writer)
 		shipment.RegisterCommands(w, *sources)
@@ -240,6 +243,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		ConnectorsFile: *connectorsFile,
 		MemoryFile:     *memoryFile,
 		PricesFile:     *pricesFile,
+		Model:          *askModel,
 		StoreDir:       s.Dir(),
 		Secrets:        vault,
 		StepKeys:       stepKeys,
@@ -379,3 +383,9 @@ func pricesPath(prices, connectors string, home func() (string, error)) string {
 	}
 	return ""
 }
+
+// newWheels are the worker's act steps a person may drive, shared with
+// the UI. A word they leave Claude at hand back goes through loom's
+// CheckNote, which refuses what looks like a secret (roadmap 12.3): pirn
+// takes no word without a check.
+func newWheels() *pirn.Wheels { return &pirn.Wheels{CheckNote: loom.CheckNote} }

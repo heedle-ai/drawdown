@@ -44,7 +44,7 @@ const DD = (() => {
   // roadmap 9.5), with every field the page reads of the right type and
   // every screenshot a JPEG data URL; else null.
   const JPEG_DATA = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
-  const ENDED = ["finished", "stopped", "max_calls", "max_turns", "timeout", "error", "cancelled"];
+  const ENDED = ["finished", "stopped", "max_calls", "max_turns", "timeout", "error", "cancelled", "finished_by_you"];
   function asAct(v) {
     if (!asAnswer(v) || v.act !== 1 || !str(v.image) || !num(v.turns) || !str(v.url) || !ENDED.includes(v.ended)) return null;
     if (!objs(v.calls, (c) => str(c.tool) && str(c.input) && opt(c.output, str) && opt(c.isError, bool) && opt(c.truncated, bool) &&
@@ -60,7 +60,29 @@ const DD = (() => {
       opt(st.targets, (ts) => objs(ts, (l) => str(l.role) && str(l.name) && opt(l.nth, num)))))) return null;
     // Roadmap 9.10: what a person sent while they drove.
     if (!opt(v.sentByYou, strs)) return null;
+    // Roadmap 12.3: who asked for each hand-over, and how it ended, each
+    // naming one of the step's calls (records before 12.3 have none).
+    if (!opt(v.handOvers, (hs) => objs(hs, (h) => HAND_BY.includes(h.by) && ruleFits(h) && str(h.reason) && Object.hasOwn(HAND_ENDED, h.ended) &&
+      Number.isInteger(h.call) && h.call >= 0 && h.call < v.calls.length && opt(h.note, (n) => str(n) && h.ended === "handed_back")))) return null;
     return v;
+  }
+  const HAND_BY = ["claude", "person", "rule"];
+  // RULES are the fixed rules that stop a step for a person by itself
+  // (pirn's, roadmap 12.3), each in heedle's own words: the page shows
+  // these, never a reason a beat or a record carries for a rule.
+  const RULES = { password: "the page asks for a password, and heedle never types one", code: "the page asks for a one-time code", "human-check": "the page is a check that you're human" };
+  // ruleFits is whether x (a wheel or a hand-over) names a rule exactly
+  // when a rule asked for it, and one this page knows.
+  const ruleFits = (x) => (x.by === "rule" ? str(x.rule) && Object.hasOwn(RULES, x.rule) : x.rule === undefined);
+  // ruleWords is why a rule stopped a step, in words.
+  const ruleWords = (rule) => RULES[rule];
+  const HAND_ENDED = { handed_back: "handed back", no_one_came: "no one came", stopped: "the step was stopped while it waited", finished: "you finished the step yourself" };
+  // handOverWords says, in words, who asked for a hand-over and how it
+  // ended (roadmap 12.3).
+  function handOverWords(h) {
+    if (h.by === "person") return "you took the wheel; " + (h.ended === "no_one_came" ? "not handed back in time, so Claude carried on" : HAND_ENDED[h.ended]);
+    if (h.by === "rule") return `heedle stopped for you (${RULES[h.rule]}); ${HAND_ENDED[h.ended]}`;
+    return "Claude asked for you; " + HAND_ENDED[h.ended];
   }
   const isReplay = (r) => r && typeof r === "object" && num(r.steps) && num(r.replayed) && opt(r.from, str) && opt(r.record, str) && opt(r.handedOver, bool) && opt(r.at, num) && opt(r.why, str);
 
@@ -101,6 +123,8 @@ const DD = (() => {
       max_turns: "stopped at the turn limit",
       timeout: "stopped when its time ran out",
       cancelled: "cancelled: nothing was sent",
+      // The person driving it said so (roadmap 12.3): not Claude's word.
+      finished_by_you: "finished by you: you said it was done",
     }[ended] || ended;
   }
 
@@ -874,12 +898,28 @@ const DD = (() => {
 
   // wheelOf is the step a live frame says waits for a person to take the
   // wheel (roadmap 9.10), with whether this UI can drive it and the page's
-  // size; else null.
+  // size; else null. Its `by` says who asked (roadmap 12.3): Claude
+  // ("claude", or nothing in a frame from before 12.3) or the person
+  // themselves ("person"), or a rule ("rule", with which: one of RULES);
+  // any other asker isn't one this page knows.
+  const WHEEL_BY = ["claude", "person", "rule"];
   function wheelOf(f) {
     const w = f && f.kind === "act" && f.wheel;
-    if (!w || typeof w !== "object" || !str(w.id) || !/^[0-9a-f]{32}$/.test(w.id) || !str(w.reason) || !opt(w.node, str) || !str(w.url)) return null;
+    if (!w || typeof w !== "object" || !str(w.id) || !/^[0-9a-f]{32}$/.test(w.id) || !str(w.reason) || !opt(w.node, str) || !str(w.url) ||
+      !opt(w.by, (b) => WHEEL_BY.includes(b)) || !ruleFits(w)) return null;
     const vp = Array.isArray(f.viewport) && f.viewport.length === 2 && f.viewport.every((n) => num(n) && n > 0) ? f.viewport : [1280, 800];
     return { ...w, here: f.here === true, viewport: vp };
+  }
+
+  // takeOf is what a live frame says of taking its step's wheel yourself
+  // (roadmap 12.3): the ID to ask by, whether you can ask now, and whether
+  // you have and the step hasn't paused yet. It is null when there is
+  // nothing to ask here: not an act step this UI's worker runs, one that
+  // waits for a person already, or one taken as often as it may be.
+  function takeOf(f) {
+    if (!f || f.kind !== "act" || !str(f.take) || !/^[0-9a-f]{32}$/.test(f.take) || f.wheel) return null;
+    const asked = f.asked === true, can = f.canTake === true;
+    return asked || can ? { id: f.take, asked, can } : null;
   }
 
   // wheelKey is the key a keydown sends a step's browser, or null: one
@@ -901,6 +941,36 @@ const DD = (() => {
     const x = Math.floor(offsetX * viewport[0] / shownW), y = Math.floor(offsetY * viewport[1] / shownH);
     return x >= 0 && y >= 0 && x < viewport[0] && y < viewport[1] ? { x, y } : null;
   }
+
+  // wheelScroll is the scroll a turn of the mouse wheel over the shown
+  // frame sends a step's browser (roadmap 12.3): where on the page, and
+  // how far each way in the page's CSS pixels, at most MAX_SCROLL (reed's
+  // MaxScroll); null off the page or for a turn of nothing. A wheel that
+  // counts lines or pages is turned into pixels.
+  const MAX_SCROLL = 3200;
+  function wheelScroll(e, shownW, shownH, viewport) {
+    const p = wheelPoint(e.offsetX, e.offsetY, shownW, shownH, viewport);
+    if (!p || !num(e.deltaX) || !num(e.deltaY)) return null;
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? viewport[1] : viewport[0] / shownW;
+    const far = (d) => Math.max(-MAX_SCROLL, Math.min(MAX_SCROLL, Math.round(d * unit)));
+    const dx = far(e.deltaX), dy = far(e.deltaY);
+    return dx === 0 && dy === 0 ? null : { ...p, dx, dy };
+  }
+
+  // wheelPaste is the text a paste sends a step's browser (roadmap 12.3),
+  // its line ends as new lines, or null if it isn't something to paste:
+  // nothing, more than MAX_PASTE bytes (reed's MaxPaste), or anything but
+  // printable characters, spaces and new lines.
+  const MAX_PASTE = 4096;
+  function wheelPaste(text) {
+    if (!str(text)) return null;
+    const t = text.replace(/\r\n?/g, "\n");
+    if (t === "" || new TextEncoder().encode(t).length > MAX_PASTE || /[^\n\P{C}]|[\u2028\u2029]/u.test(t)) return null;
+    return t;
+  }
+  // isPasteKey is whether a keydown is the paste shortcut: the page lets
+  // it be, so the paste itself comes (wheelPaste), and sends no key.
+  const isPasteKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && str(e.key) && e.key.toLowerCase() === "v";
 
   // PROFILE are the person's details act steps may use (roadmap 9.8), in
   // words; usesOf says whether v names some of them, each once.
@@ -1307,6 +1377,188 @@ const DD = (() => {
     return `https://github.com/${m[1]}/${m[2]}/tree/${b}/skills/${name}`;
   }
 
-  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint };
+  return { asMemory, usedMemory, asSystem, runOf, stoppable, oldImages, SECTIONS, PAGES, page, skillsWaiting, keysToSet, schedulesStopped, asAnswer, asAgent, asAct, actEnding, actEndingOf, replayedAll, replayWords, locatorText, strsOf, pendingForm, PROFILE, usesOf, usesWords, asPage, asFiles, fileSummary, size, fetchCommand, skillOf, asSkill, sourceLink, visible, asWrites, MAX_UPLOAD, base64, readFolder, parse, preview, decisions, ancestors, dur, span, tokens, replaced, dayKey, byDay, monthGrid, onDay, contrast, readable, mix, tint, asCatalog, request, catalogNotes, asShape, stepsOf, layered, composition, groupKeys, flowsInto, tally, asConnectors, keysMissing, asRegistryPage, freeName, tokenName, signInURL, asSchedules, when, connectorProblem, skillConnectors, stoppedBy, asProposal, asReadiness, readyLines, goDuration, earlierTurns, localDay, restoreConversation, program, unquote, grantOf, links, lines, FOLD_AT, FOLD_SHOW, tokenClass, forgetInConversation, notNow, asStepUsages, asBudget, asRunUsage, asSpend, asCosts, usd, estimate, count, BUDGET_PAUSE, shellWord, publishCommand, shareLink, pushCommand, COST_KINDS, wheelOf, wheelKey, wheelPoint, takeOf, handOverWords, ruleWords, wheelScroll, wheelPaste, isPasteKey };
 })();
+
+// === Find anything (roadmap 12.4): the palette's logic ======================
+// Added to DD here, after it is made, so the list above stays as it was.
+Object.assign(DD, (() => {
+  const str = (v) => typeof v === "string";
+  // SEARCH_KINDS are the kinds of thing a search finds, each with the word
+  // its row shows and its dye.
+  const SEARCH_KINDS = { skill: { label: "skill", dye: "skill" }, schedule: { label: "schedule", dye: "record" }, program: { label: "program", dye: "source" },
+    run: { label: "run", dye: "record" }, connector: { label: "connector", dye: "agent" }, memory: { label: "memory", dye: "ask" } };
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  // marksOf is v if it's a list of places in text (its characters, by
+  // code point), rising; undefined is none; anything else is null.
+  function marksOf(v, text) {
+    if (v === undefined || v === null) return [];
+    const n = Array.from(text).length;
+    if (!Array.isArray(v) || !v.every((m, i) => Number.isInteger(m) && m >= 0 && m < n && (i === 0 || m > v[i - 1]))) return null;
+    return v;
+  }
+  // asSearch is /api/search's answer, if well formed: its results, each of
+  // a known kind, with a title, the route of a page the app has, and marks
+  // that are places in its title or detail; and where it stopped early.
+  // Anything else is null: a row is drawn only from an answer understood.
+  function asSearch(v) {
+    if (!v || typeof v !== "object" || !str(v.query) || !Array.isArray(v.results)) return null;
+    if (v.stopped !== undefined && v.stopped !== null && !(Array.isArray(v.stopped) && v.stopped.every(str))) return null;
+    const results = [];
+    for (const r of v.results) {
+      if (!r || typeof r !== "object" || !str(r.kind) || !own(SEARCH_KINDS, r.kind) || !str(r.title) || !r.title) return null;
+      if (r.detail !== undefined && !str(r.detail)) return null;
+      if (!Array.isArray(r.route) || !r.route.every(str) || DD.page(r.route).name === "home") return null;
+      if (r.at !== undefined && (!str(r.at) || Number.isNaN(Date.parse(r.at)))) return null;
+      const detail = r.detail || "", marks = marksOf(r.marks, r.title), detailMarks = marksOf(r.detailMarks, detail);
+      if (!marks || !detailMarks) return null;
+      // A run found by what it said: its title is a step's words (step:
+      // which one, "" for its program).
+      if ((r.said !== undefined && typeof r.said !== "boolean") || (r.step !== undefined && !str(r.step)) || ((r.said || r.step) && r.kind !== "run")) return null;
+      results.push({ kind: r.kind, title: r.title, detail, route: r.route, at: r.at || "", marks, detailMarks, said: r.said === true, step: r.step || "" });
+    }
+    return { query: v.query, results, stopped: v.stopped || [] };
+  }
+  // marked splits text into pieces for drawing, the characters at marks
+  // (by code point) as hits: [{text, hit}], hits side by side joined. The
+  // pieces joined are text exactly; the page draws each as text.
+  function marked(text, marks) {
+    const at = new Set(marks || []), out = [];
+    Array.from(String(text)).forEach((ch, i) => {
+      const hit = at.has(i), last = out[out.length - 1];
+      if (last && last.hit === hit) last.text += ch;
+      else out.push({ text: ch, hit });
+    });
+    return out;
+  }
+  // searchHref is a result's link: its route as the app's hash.
+  const searchHref = (route) => "#/" + route.map(encodeURIComponent).join("/");
+  // opensPalette says whether a key press opens the palette: "/" alone,
+  // not while typing somewhere (typing: the key went to a field, an
+  // editor, a step's browser or a dialog), not mid-composition, and not a
+  // key something else already took.
+  function opensPalette(e, typing) {
+    return !!e && e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !e.defaultPrevented && !typing;
+  }
+  // paletteMove is the row chosen after a key, of count rows with the one
+  // at index chosen: the arrows go round, Home and End to the ends; any
+  // other key, or no rows, leaves it.
+  function paletteMove(index, count, key) {
+    if (!(count > 0)) return 0;
+    const i = Math.min(Math.max(0, index | 0), count - 1);
+    if (key === "ArrowDown") return (i + 1) % count;
+    if (key === "ArrowUp") return (i + count - 1) % count;
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return i;
+  }
+  return { SEARCH_KINDS, asSearch, marked, searchHref, opensPalette, paletteMove };
+})());
+
+// === Know before you run (roadmap 12.5) =====================================
+// What a program may use of Claude before it runs (/api/estimate), and where
+// a budgeted schedule's month is heading (/api/costs' forecasts). Added to
+// DD here, in one place. Every dollar figure these give says "at most" or
+// "est."; a figure the server didn't give (null: no price) is never made up.
+Object.assign(DD, (() => {
+  const str = (v) => typeof v === "string";
+  const num = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const opt = (v, ok) => v === undefined || ok(v);
+  const usdOrNull = (v) => v === null || num(v);
+  const tokens = (t) => !!t && typeof t === "object" && num(t.input) && num(t.output);
+  const list = (v, ok) => Array.isArray(v) && v.every((x) => x && typeof x === "object" && ok(x));
+  const plural = (n, one, many) => (n === 1 ? `1 ${one}` : `${DD.count(n)} ${many}`);
+  // A bound rounds up to the cent, never under.
+  const atMost = (x) => `$${(Math.ceil(x * 100 - 1e-9) / 100).toFixed(2)}`;
+  const day = (t) => t.slice(0, 10);
+
+  // asEstimate is /api/estimate's answer, if well formed; else null.
+  function asEstimate(v) {
+    if (!v || typeof v !== "object" || !opt(v.problem, str) || !opt(v.pricesError, str)) return null;
+    const m = v.atMost;
+    if (!m || typeof m !== "object" || !str(m.model) || !m.model || !num(m.requests) || !num(m.outputTokens) || !usdOrNull(m.outputUSD) ||
+      !opt(m.why, str) || !str(m.asOf) || !str(m.source) || (m.source !== "" && !/^https:\/\//.test(m.source)) || !opt(m.yours, (y) => typeof y === "boolean")) return null;
+    if (!list(m.steps, (s) => str(s.node) && str(s.kind) && num(s.attempts) && num(s.turns) && num(s.requests) && num(s.outputTokens))) return null;
+    // A figure needs a reason when it's missing, unless nothing asks Claude.
+    if (m.outputUSD === null && !m.why) return null;
+    const u = v.usually;
+    if (u === undefined || u === null) return { atMost: m, usually: null, problem: v.problem || "", pricesError: v.pricesError || "" };
+    if (typeof u !== "object" || !num(u.runs) || u.runs < 1 || !num(u.counted) || !str(u.from) || !str(u.to) || !(u.tokens === null || tokens(u.tokens)) ||
+      !usdOrNull(u.usd) || !opt(u.why, str) || !num(u.replayed) || !opt(u.noTime, str)) return null;
+    if (!list(u.steps, (s) => str(s.node) && opt(s.kind, str) && opt(s.tokens, tokens) && opt(s.usd, num) && opt(s.replayed, num) && opt(s.ms, num))) return null;
+    const t = u.time;
+    if (!(t === null || (t && typeof t === "object" && num(t.runs) && num(t.ms) && Array.isArray(t.path) && t.path.every(str)))) return null;
+    if ((u.usd === null && !u.why) || (t === null && !u.noTime)) return null;
+    return { atMost: m, usually: u, problem: v.problem || "", pricesError: v.pricesError || "" };
+  }
+
+  // estimateLines says an estimate in words: {k, text, note} a line, "At
+  // most" from the steps' own limits, then "Usually" from the program's
+  // last recorded runs.
+  function estimateLines(e) {
+    const out = [];
+    const m = e.atMost;
+    if (m.requests === 0) out.push({ k: "At most", text: m.why ? `No limit: ${m.why}.` : "Nothing: it asks Claude nothing." });
+    else {
+      const can = `${plural(m.requests, "request", "requests")} to Claude, which can write ${DD.count(m.outputTokens)} tokens`;
+      out.push({ k: "At most", text: m.outputUSD === null ? `${can}. No dollar figure: ${m.why}.`
+        : `${can}: at most ${atMost(m.outputUSD)} of ${m.model} output${m.yours ? " (your price)" : ""}.`,
+        note: "What Claude reads has no limit of the program's, so this is not a limit on the whole cost." });
+    }
+    const u = e.usually;
+    if (!u) {
+      out.push({ k: "Usually", text: e.problem ? `Can't be read: ${e.problem}` : "Nothing to go on yet: no run of this program is recorded on this history." });
+      return out;
+    }
+    const of = `the median of its last ${plural(u.runs, "run", "runs")}, ${day(u.from) === day(u.to) ? `on ${day(u.to)}` : `${day(u.from)} to ${day(u.to)}`}`;
+    const used = u.tokens ? `${DD.count(u.tokens.input)} tokens in and ${DD.count(u.tokens.output)} out` : "";
+    out.push({ k: "Usually", text: !u.tokens ? `No figures: ${u.why}.` : u.usd === null ? `${used}; no estimate: ${u.why}.` : `${used}, ${DD.usd(u.usd)} est. a run.`,
+      note: `This is ${of}.${u.tokens && u.runs > u.counted ? ` ${plural(u.runs - u.counted, "run", "runs")} left out: a step with no counts.` : ""}${
+        u.replayed ? ` In ${plural(u.replayed, "run", "runs")} an act step replayed its form without Claude.` : ""}` });
+    out.push(u.time ? { k: "It takes", text: `about ${DD.dur(u.time.ms)} (est.):`,
+      note: `the slowest step of each layer, ${u.time.path.join(" then ")}, at its median time, from the ${plural(u.time.runs, "run", "runs")} Temporal still has.` }
+      : { k: "It takes", text: "no time to give.", note: `${u.noTime[0].toUpperCase()}${u.noTime.slice(1)}.` });
+    return out;
+  }
+
+  // estimateSteps is "usually" step by step: a row for each step that
+  // asks Claude or has a time, with its median tokens, estimate and time.
+  function estimateSteps(e) {
+    if (!e.usually) return [];
+    return e.usually.steps.filter((s) => s.kind || s.ms !== undefined).map((s) => ({
+      node: s.node, kind: s.kind || "",
+      tokens: !s.kind ? "" : s.tokens ? `${DD.count(s.tokens.input)} in, ${DD.count(s.tokens.output)} out` : "no counts",
+      usd: !s.kind || !s.tokens ? "" : s.usd === undefined ? "no estimate" : `${DD.usd(s.usd)} est.`,
+      time: s.ms === undefined ? "" : DD.dur(s.ms),
+      replayed: s.replayed ? `replayed in ${s.replayed}` : "",
+    }));
+  }
+
+  // asForecasts is the Costs page's forecasts, if well formed; else null.
+  // A forecast with no projection says why.
+  function asForecasts(v) {
+    const ok = list(v, (f) => str(f.schedule) && /^[a-z0-9-]{1,40}$/.test(f.schedule) && str(f.month) && /^\d{4}-\d{2}$/.test(f.month) && str(f.zone) &&
+      num(f.budget) && usdOrNull(f.spent) && opt(f.spentAtMost, (b) => typeof b === "boolean") && num(f.runs) && usdOrNull(f.perRun) && num(f.due) &&
+      opt(f.paused, (b) => typeof b === "boolean") && usdOrNull(f.projected) && typeof f.over === "boolean" && opt(f.why, str) &&
+      (f.projected !== null || !!f.why) && !(f.over && f.projected === null));
+    return ok ? v : null;
+  }
+
+  // forecastWords says where a schedule's month is heading: what it has
+  // used, what is still due, and where the month would end.
+  function forecastWords(f) {
+    const spent = f.spent === null ? "no estimate so far" : f.spentAtMost ? `at most ${atMost(f.spent)} est. so far` : `${DD.usd(f.spent)} est. so far`;
+    const runs = `${plural(f.runs, "run", "runs")} recorded`;
+    const budget = `$${f.budget.toFixed(2)}`;
+    if (f.projected === null) return { spent, runs, budget, over: false, heading: `No projection: ${f.why}.`, verdict: "" };
+    const heading = f.paused ? "Paused, so no run is due." : f.due === 0 ? "No run still due this month."
+      : `${plural(f.due, "run", "runs")} still due; at this month's median of ${DD.usd(f.perRun)} est. a run, the month would end near ${DD.usd(f.projected)} est.`;
+    // At its budget already, its next run pauses it; heading over, it isn't there yet.
+    const verdict = f.spent >= f.budget ? `It has reached its ${budget} budget${f.paused ? "" : ": its next run pauses it"}.`
+      : f.over ? `Over its ${budget} budget: it pauses when it gets there.` : `Within its ${budget} budget.`;
+    return { spent, runs, budget, over: f.over, heading, verdict };
+  }
+
+  return { asEstimate, estimateLines, estimateSteps, asForecasts, forecastWords };
+})());
 if (typeof module !== "undefined") module.exports = DD;
