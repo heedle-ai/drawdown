@@ -671,7 +671,7 @@ test("New run and a proposal's card say what a program may use before it runs", 
     assert.ok(text.includes("What Claude reads has no limit of the program's, so this is not a limit on the whole cost."), text);
     assert.ok(text.includes(usually), text);
     assert.ok(text.includes("This is the median of its last 3 runs"), text);
-    assert.ok(text.includes("It takes about 1 min 33 s (est.): its long pole, n0 then n1, at each step's median time, from the 2 runs Temporal still has."), text);
+    assert.ok(text.includes("It takes about 1 min 33 s (est.): the slowest step of each layer, n0 then n1, at its median time, from the 2 runs Temporal still has."), text);
     assert.ok(text.includes("prices as of 2026-11-05"), text);
     marked(text);
     await est.locator("summary").click();

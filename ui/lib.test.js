@@ -914,7 +914,7 @@ test("an estimate says at most and usually, each dollar figure marked (roadmap 1
       note: "What Claude reads has no limit of the program's, so this is not a limit on the whole cost." },
     { k: "Usually", text: "33,000 tokens in and 3,300 out, $0.10 est. a run.",
       note: "This is the median of its last 12 runs, 2026-11-20 to 2026-12-04. 1 run left out: a step with no counts. In 2 runs an act step replayed its form without Claude." },
-    { k: "It takes", text: "about 1 min 22 s (est.):", note: "its long pole, n0 then n1, at each step's median time, from the 3 runs Temporal still has." },
+    { k: "It takes", text: "about 1 min 22 s (est.):", note: "the slowest step of each layer, n0 then n1, at its median time, from the 3 runs Temporal still has." },
   ]);
   assert.deepEqual(DD.estimateSteps(e), [
     { node: "n0", kind: "ask", tokens: "3,000 in, 300 out", usd: "$0.01 est.", time: "2.1 s", replayed: "" },
@@ -953,6 +953,24 @@ test("an estimate says at most and usually, each dollar figure marked (roadmap 1
     { atMost: most, usually: { ...usually, runs: 0 } }, { atMost: most, usually: { ...usually, tokens: { input: "3" } } }, { atMost: most, usually: { ...usually, time: { runs: 3, ms: 1, path: [1] } } }]) {
     assert.equal(DD.asEstimate(bad), null, JSON.stringify(bad));
   }
+});
+
+// The review of roadmap 12 (B6): the one bad case above with no projection
+// and no reason was also "over", which is refused by another rule, so the
+// rule that a missing projection says why could be removed unnoticed.
+test("a forecast with no projection and no reason is refused, whatever else it says", () => {
+  const f = { schedule: "news", month: "2026-12", zone: "UTC", budget: 0.5, spent: 0.09, runs: 3, perRun: 0.03, due: 20, projected: 0.69, over: true };
+  const none = { ...f, perRun: null, due: 0, projected: null, over: false };
+  for (const bad of [none, { ...none, why: "" }, { ...none, spent: null }, { ...none, paused: true }])
+    assert.equal(DD.asForecasts([bad]), null, JSON.stringify(bad));
+  // One bad forecast refuses the whole answer: nothing is shown from part of one.
+  assert.equal(DD.asForecasts([f, none]), null);
+  // With its reason it is well formed, and the reason is what the page says.
+  const why = { ...none, why: "no run of it is recorded this month yet, so there is nothing to project from" };
+  assert.deepEqual(DD.asForecasts([f, why]), [f, why]);
+  assert.equal(DD.forecastWords(why).heading, "No projection: no run of it is recorded this month yet, so there is nothing to project from.");
+  // And the other rule on its own: over, with a reason, but no projection.
+  assert.equal(DD.asForecasts([{ ...why, over: true }]), null);
 });
 
 test("a forecast says where a schedule's month is heading, as an estimate (roadmap 12.5)", () => {
